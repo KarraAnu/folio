@@ -1,3 +1,5 @@
+import sys
+
 import click
 
 from . import db
@@ -15,6 +17,8 @@ SOURCES = {
 @click.group()
 def main():
     """Media scanner: find candidate stocks from media chatter."""
+    # line-buffer stdout so progress streams when run in the background / cron
+    sys.stdout.reconfigure(line_buffering=True)
 
 
 @main.command()
@@ -95,6 +99,15 @@ def history():
     for r in rows:
         print(f"run {r['run_id']} ({r['started_at'][:10]})  {r['ticker']:<6} "
               f"{r['composite'] or '?':<5} {r['theme'][:70]}")
+
+    recur = conn.execute(
+        """SELECT ticker, COUNT(DISTINCT run_id) AS runs, MAX(composite) AS best
+           FROM candidates GROUP BY ticker HAVING runs > 1 ORDER BY runs DESC, best DESC"""
+    ).fetchall()
+    if recur:
+        print("\n--- recurring across runs (persistence = demand signal) ---")
+        for r in recur:
+            print(f"  {r['ticker']:<6} seen in {r['runs']} runs  best score {r['best']}")
 
 
 if __name__ == "__main__":

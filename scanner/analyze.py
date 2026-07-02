@@ -56,6 +56,9 @@ def claude_bin() -> str:
         return os.environ["CLAUDE_BIN"]
     if found := shutil.which("claude"):
         return found
+    local = os.path.expanduser("~/.local/bin/claude")
+    if os.path.exists(local):
+        return local
     bundled = sorted(glob.glob(
         os.path.expanduser(
             "~/Library/Application Support/Claude/claude-code/*/claude.app/Contents/MacOS/claude")

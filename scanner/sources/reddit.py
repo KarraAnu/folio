@@ -1,12 +1,14 @@
-"""Reddit via public RSS feeds.
+"""Reddit fetcher.
 
-Reddit blocks its unauthenticated JSON API (403) from most non-browser clients,
-but the RSS endpoints remain open with a tight rate limit (~1 req / few seconds),
-so requests are paced and 429s retried after the advertised reset. RSS carries no
-score/comment counts, so engagement is flat and recency drives ranking. For
-engagement data, switch to the official OAuth API (requires app credentials).
+Preferred path: official OAuth API (app-only client_credentials grant) — full post
+data including scores/comments, 100 req/min. Requires REDDIT_CLIENT_ID and
+REDDIT_CLIENT_SECRET in .env (create a "script" app at reddit.com/prefs/apps).
+
+Fallback: public RSS feeds — no engagement data (recency drives ranking), tight
+rate limit (~1 req / few seconds) handled by pacing + retry on 429.
 """
 import calendar
+import os
 import re
 import time
 from datetime import datetime, timezone
@@ -21,6 +23,58 @@ _TAG_RE = re.compile(r"<[^>]+>")
 PACE_SECONDS = 2.5
 
 
+def fetch(cfg: dict) -> list[Item]:
+    client_id = os.environ.get("REDDIT_CLIENT_ID")
+    client_secret = os.environ.get("REDDIT_CLIENT_SECRET")
+    if client_id and client_secret:
+        try:
+            return _fetch_oauth(cfg, client_id, client_secret)
+        except httpx.HTTPError as e:
+            print(f"  reddit: OAuth path failed ({e}); falling back to RSS")
+    else:
+        print("  reddit: no REDDIT_CLIENT_ID/SECRET in .env — using RSS fallback (no engagement data)")
+    return _fetch_rss(cfg)
+
+
+# --- OAuth path -------------------------------------------------------------
+
+def _fetch_oauth(cfg: dict, client_id: str, client_secret: str) -> list[Item]:
+    with httpx.Client(headers={"User-Agent": USER_AGENT}, timeout=20) as client:
+        tok = client.post(
+            "https://www.reddit.com/api/v1/access_token",
+            data={"grant_type": "client_credentials"},
+            auth=(client_id, client_secret),
+        )
+        tok.raise_for_status()
+        token = tok.json()["access_token"]
+        client.headers["Authorization"] = f"Bearer {token}"
+
+        items: list[Item] = []
+        limit = cfg["reddit"]["posts_per_subreddit"]
+        for sub in cfg["reddit"]["subreddits"]:
+            resp = client.get(f"https://oauth.reddit.com/r/{sub}/hot", params={"limit": limit})
+            if resp.status_code != 200:
+                print(f"  reddit r/{sub}: HTTP {resp.status_code}")
+                continue
+            for child in resp.json().get("data", {}).get("children", []):
+                d = child.get("data", {})
+                if d.get("stickied") or not d.get("title"):
+                    continue
+                published = datetime.fromtimestamp(d.get("created_utc", 0), tz=timezone.utc)
+                items.append(Item(
+                    source=f"reddit/{sub}",
+                    external_id=d["id"],
+                    title=d["title"],
+                    body=(d.get("selftext") or "")[:1500],
+                    url=f"https://www.reddit.com{d.get('permalink', '')}",
+                    engagement=float(d.get("score", 0)) + 2.0 * float(d.get("num_comments", 0)),
+                    published_at=published.isoformat(),
+                ))
+        return items
+
+
+# --- RSS fallback -----------------------------------------------------------
+
 def _get_feed(client: httpx.Client, url: str) -> str | None:
     for _ in range(3):
         resp = client.get(url)
@@ -33,7 +87,7 @@ def _get_feed(client: httpx.Client, url: str) -> str | None:
     return None
 
 
-def fetch(cfg: dict) -> list[Item]:
+def _fetch_rss(cfg: dict) -> list[Item]:
     items: list[Item] = []
     limit = cfg["reddit"]["posts_per_subreddit"]
     with httpx.Client(headers={"User-Agent": USER_AGENT}, timeout=20, follow_redirects=True) as client:
