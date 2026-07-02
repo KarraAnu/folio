@@ -29,7 +29,11 @@ def render(candidates: list[dict], run_id: int, recurring: set[str],
         "|---|--------|---------|-------|-------|--------|",
     ]
     for i, c in enumerate(candidates, 1):
-        status = "recurring" if c["ticker"] in recurring else "**new**"
+        status = c.get("theme_status", "new")
+        if status == "new":
+            status = "**new**"
+        if c["ticker"] in recurring:
+            status += " · ticker seen before"
         lines.append(
             f"| {i} | {c['ticker']} | {c.get('company', '')} | {c['theme']} "
             f"| {c.get('composite', '?')} | {status} |"

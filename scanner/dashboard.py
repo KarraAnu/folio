@@ -96,7 +96,9 @@ function renderCands() {
   rows.sort((a,b) => (a[sortKey] > b[sortKey] ? 1 : -1) * sortDir);
   document.querySelector("#cands tbody").innerHTML = rows.map(c => `
     <tr>
-      <td class="tick">${esc(c.ticker)}${c.is_new ? ' <span class="new">new</span>' : ''}</td>
+      <td class="tick">${esc(c.ticker)}
+        ${c.theme_status === "escalating" ? ' <span class="flag">escalating</span>'
+          : c.is_new ? ' <span class="new">new</span>' : ''}</td>
       <td>${esc(c.company)}<br><span class="thesis">${esc(c.meta)}</span></td>
       <td>${esc(c.theme)}</td>
       <td class="score">${c.composite ?? "?"}</td>
@@ -159,17 +161,22 @@ def build_data(conn) -> dict:
 
     candidates = []
     seen_before: set[str] = set()
-    for r in conn.execute("SELECT * FROM candidates ORDER BY run_id"):
+    for r in conn.execute(
+        """SELECT c.*, t.name AS theme, t.thesis, t.novelty, t.demand, t.upside,
+                  t.status AS theme_status
+           FROM candidates c JOIN themes t ON t.id = c.theme_id ORDER BY c.run_id"""
+    ):
         d = dict(r)
         e = json.loads(d.pop("enrichment") or "{}")
         meta_parts = [p for p in (
+            d.get("role") or None,
             e.get("sector"),
             f"mkt cap ${e['market_cap'] / 1e9:.1f}B" if e.get("market_cap") else None,
             f"3M {e['chg_3m_pct']:+.0f}%" if e.get("chg_3m_pct") is not None else None,
         ) if p]
         candidates.append({
             **{k: d[k] for k in ("run_id", "ticker", "company", "theme", "thesis",
-                                 "novelty", "demand", "upside", "composite")},
+                                 "novelty", "demand", "upside", "composite", "theme_status")},
             "evidence_urls": json.loads(d["evidence_urls"]),
             "flags": json.loads(d["flags"]),
             "meta": " · ".join(meta_parts),
@@ -183,9 +190,9 @@ def build_data(conn) -> dict:
             "latest_theme": r["latest_theme"],
         }
         for r in conn.execute(
-            """SELECT ticker, COUNT(DISTINCT run_id) AS runs, MAX(composite) AS best,
-                      (SELECT theme FROM candidates c2 WHERE c2.ticker = c.ticker
-                       ORDER BY run_id DESC LIMIT 1) AS latest_theme
+            """SELECT ticker, COUNT(DISTINCT c.run_id) AS runs, MAX(composite) AS best,
+                      (SELECT t2.name FROM candidates c2 JOIN themes t2 ON t2.id = c2.theme_id
+                       WHERE c2.ticker = c.ticker ORDER BY c2.run_id DESC LIMIT 1) AS latest_theme
                FROM candidates c GROUP BY ticker HAVING runs > 1
                ORDER BY runs DESC, best DESC"""
         )

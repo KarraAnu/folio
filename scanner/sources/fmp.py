@@ -6,17 +6,19 @@ from ..db import Item
 BASE = "https://financialmodelingprep.com"
 
 
-def _get(client: httpx.Client, path: str, **params) -> list | dict | None:
+def _get(client: httpx.Client, path: str, quiet: bool = False, **params) -> list | dict | None:
     params["apikey"] = fmp_api_key()
     try:
         resp = client.get(f"{BASE}{path}", params=params)
         resp.raise_for_status()
         return resp.json()
     except httpx.HTTPStatusError as e:
-        print(f"  fmp {path}: HTTP {e.response.status_code} — check FMP plan/endpoint access")
+        if not quiet:
+            print(f"  fmp {path}: HTTP {e.response.status_code} — check FMP plan/endpoint access")
         return None
     except httpx.HTTPError as e:
-        print(f"  fmp {path}: fetch failed ({e})")
+        if not quiet:
+            print(f"  fmp {path}: fetch failed ({e})")
         return None
 
 
@@ -44,10 +46,13 @@ def fetch(cfg: dict) -> list[Item]:
                 engagement=1.0,
                 published_at=n.get("publishedDate"),
             ))
-        releases = _get(client, "/stable/news/press-releases-latest",
+        releases = _get(client, "/stable/news/press-releases-latest", quiet=True,
                         limit=cfg["fmp"]["press_release_limit"])
         if releases is None:
-            releases = _get(client, "/api/v3/press-releases", limit=cfg["fmp"]["press_release_limit"])
+            releases = _get(client, "/api/v3/press-releases", quiet=True,
+                            limit=cfg["fmp"]["press_release_limit"])
+        if releases is None:
+            print("  fmp: press releases not available on this FMP plan — skipping")
         for r in releases or []:
             title = r.get("title")
             if not title:

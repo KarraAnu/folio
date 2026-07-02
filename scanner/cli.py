@@ -25,11 +25,12 @@ def main():
 @click.option("--dry-run", is_flag=True, help="Ingest + prefilter only; show what would go to Claude.")
 def scan(dry_run: bool):
     """Run the full pipeline: ingest -> prefilter -> analyze -> enrich -> report."""
-    from .prefilter import shortlist
+    from .prefilter import shortlist, spiking_terms, term_doc_counts
 
     cfg = load_config()
     conn = db.connect()
-    run_id = db.start_run(conn)
+    # dry runs don't get a run row — they'd inflate run numbering
+    run_id = None if dry_run else db.start_run(conn)
 
     items = []
     for name, fetch in SOURCES.items():
@@ -39,27 +40,39 @@ def scan(dry_run: bool):
     new_count = db.upsert_items(conn, run_id, items)
     print(f"total: {len(items)} items ({new_count} new)")
 
-    short = shortlist(items, cfg)
+    next_run = run_id if run_id is not None else (db.latest_run_id(conn) or 0) + 1
+    baseline = db.baseline_term_counts(conn, before_run=next_run)
+    counts = term_doc_counts(items)
+    if baseline:
+        spikes = spiking_terms(counts, baseline)
+        if spikes:
+            print("spiking terms vs recent runs: "
+                  + ", ".join(f"{t} ({n} items, {r}x baseline)" for t, n, r in spikes[:10]))
+    else:
+        print("spiking terms: no baseline yet — builds up over the next scans")
+
+    short = shortlist(items, cfg, baseline)
     print(f"shortlist: {len(short)} items")
 
     if dry_run:
         print("\n--- shortlist preview (top 30) ---")
         for it in short[:30]:
             print(f"  [{it.source}] {it.title[:100]}")
-        db.finish_run(conn, run_id, len(items), new_count, len(short))
         return
 
     from .analyze import analyze
     from .enrich import enrich
     from .report import render, write_report
 
-    candidates = analyze(short, cfg)
+    prior_themes = db.prior_theme_summaries(conn, before_run=run_id)
+    candidates = analyze(short, cfg, prior_themes)
     print(f"candidates from analysis: {len(candidates)}")
     candidates = enrich(candidates, cfg)
     print(f"candidates after enrichment: {len(candidates)}")
 
     recurring = db.prior_tickers(conn, run_id)
-    db.save_candidates(conn, run_id, candidates)
+    db.save_results(conn, run_id, candidates)
+    db.save_term_stats(conn, run_id, counts)
     db.finish_run(conn, run_id, len(items), new_count, len(short))
 
     stats = {"item_count": len(items), "new_item_count": new_count, "shortlist_count": len(short)}
@@ -103,12 +116,66 @@ def dashboard(no_open: bool):
 
 
 @main.command()
+def performance():
+    """Returns since flag date for every tracked candidate (needs FMP key)."""
+    import httpx
+
+    from .config import fmp_api_key
+    from .sources.fmp import enrich_ticker
+
+    load_config()
+    if not fmp_api_key():
+        raise click.ClickException("FMP_API_KEY required for performance tracking")
+    conn = db.connect()
+    rows = conn.execute(
+        """SELECT c.run_id, c.ticker, c.flag_price, c.flag_date, c.composite,
+                  t.name AS theme, t.status
+           FROM candidates c JOIN themes t ON t.id = c.theme_id
+           WHERE c.flag_price IS NOT NULL ORDER BY c.run_id, c.composite DESC"""
+    ).fetchall()
+    if not rows:
+        print("no tracked candidates yet")
+        return
+
+    from datetime import datetime, timezone
+
+    prices: dict[str, float | None] = {}
+    with httpx.Client(timeout=20) as client:
+        for r in rows:
+            if r["ticker"] not in prices:
+                data = enrich_ticker(client, r["ticker"])
+                prices[r["ticker"]] = data.get("price") if data else None
+
+    print(f"{'run':>3}  {'ticker':<7}{'flagged':<12}{'days':>5}  {'flag$':>9}  "
+          f"{'now$':>9}  {'return':>8}  score  theme")
+    total_ret, counted = 0.0, 0
+    for r in rows:
+        now = prices.get(r["ticker"])
+        days = (datetime.now(timezone.utc)
+                - datetime.fromisoformat(r["flag_date"])).days if r["flag_date"] else "?"
+        if now and r["flag_price"]:
+            ret = (now / r["flag_price"] - 1) * 100
+            total_ret += ret
+            counted += 1
+            ret_s = f"{ret:+.1f}%"
+        else:
+            ret_s = "?"
+        print(f"{r['run_id']:>3}  {r['ticker']:<7}{(r['flag_date'] or '?')[:10]:<12}"
+              f"{days:>5}  {r['flag_price'] or 0:>9.2f}  {now or 0:>9.2f}  {ret_s:>8}  "
+              f"{r['composite'] or '?':<5}  {r['theme'][:50]}")
+    if counted:
+        print(f"\navg return across {counted} tracked candidates: {total_ret / counted:+.1f}%")
+
+
+@main.command()
 def history():
     """Show candidates across all runs."""
     conn = db.connect()
     rows = conn.execute(
-        """SELECT c.run_id, r.started_at, c.ticker, c.theme, c.composite
-           FROM candidates c JOIN runs r ON r.id = c.run_id
+        """SELECT c.run_id, r.started_at, c.ticker, c.composite, t.name AS theme, t.status
+           FROM candidates c
+           JOIN runs r ON r.id = c.run_id
+           JOIN themes t ON t.id = c.theme_id
            ORDER BY c.run_id DESC, c.composite DESC"""
     ).fetchall()
     if not rows:
@@ -116,7 +183,7 @@ def history():
         return
     for r in rows:
         print(f"run {r['run_id']} ({r['started_at'][:10]})  {r['ticker']:<6} "
-              f"{r['composite'] or '?':<5} {r['theme'][:70]}")
+              f"{r['composite'] or '?':<5} [{r['status']}] {r['theme'][:60]}")
 
     recur = conn.execute(
         """SELECT ticker, COUNT(DISTINCT run_id) AS runs, MAX(composite) AS best

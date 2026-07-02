@@ -40,10 +40,18 @@ Below are candidate ideas extracted from different chunks of a media scan. Merge
 evidence URLs, and re-score merged ideas considering all evidence. Then rank by overall
 attractiveness and keep at most {max_candidates} ticker-level candidates.
 
+PREVIOUSLY FLAGGED THEMES from earlier scans are listed after the candidate ideas. Use them
+to judge true novelty and label each theme's status:
+- "new": not seen in prior scans -> novelty score can stay high
+- "escalating": seen before AND the new evidence shows the idea accelerating (more/stronger
+  signals than the prior scan) -> persistence is bullish; say what changed in the thesis
+- "recurring": seen before with no meaningful new development -> lower novelty accordingly
+
 Flatten to one entry per (ticker, theme) pair. composite = (novelty + demand + upside) / 3.
 
 Respond with ONLY a JSON object, no markdown fences, matching:
 {{"candidates": [{{"ticker": str, "company": str, "theme": str, "thesis": str, "role": str,
+"theme_status": "new"|"escalating"|"recurring",
 "novelty": int, "demand": int, "upside": int, "composite": float, "evidence_urls": [str]}}]}}
 
 CANDIDATE IDEAS:
@@ -112,7 +120,7 @@ def _format_items(items: list[Item]) -> str:
     return "\n".join(lines)
 
 
-def analyze(items: list[Item], cfg: dict) -> list[dict]:
+def analyze(items: list[Item], cfg: dict, prior_themes: list[dict] | None = None) -> list[dict]:
     """Chunked extraction + one merge pass. Returns ranked candidate dicts."""
     chunk_size = cfg["analyze"]["chunk_size"]
     chunks = [items[i:i + chunk_size] for i in range(0, len(items), chunk_size)]
@@ -135,9 +143,15 @@ def analyze(items: list[Item], cfg: dict) -> list[dict]:
         return []
 
     print(f"  analyze: merging {len(all_ideas)} raw ideas -> claude -p")
+    prior_block = (
+        "\n\nPREVIOUSLY FLAGGED THEMES:\n" + json.dumps(prior_themes, indent=1)
+        if prior_themes else
+        "\n\nPREVIOUSLY FLAGGED THEMES: none (first scan) — label all themes \"new\"."
+    )
     merged = _call_with_retry(
         MERGE_PROMPT.format(max_candidates=cfg["analyze"]["max_candidates"])
         + json.dumps(all_ideas, indent=1)
+        + prior_block
     )
     candidates = merged.get("candidates", [])
     # defensive: normalize + drop malformed entries
@@ -146,6 +160,8 @@ def analyze(items: list[Item], cfg: dict) -> list[dict]:
         if not c.get("ticker") or not c.get("thesis"):
             continue
         c["ticker"] = str(c["ticker"]).upper().strip()
+        if c.get("theme_status") not in ("new", "escalating", "recurring"):
+            c["theme_status"] = "new"
         c.setdefault("composite",
                      round((c.get("novelty", 0) + c.get("demand", 0) + c.get("upside", 0)) / 3, 1))
         clean.append(c)

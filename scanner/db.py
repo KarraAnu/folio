@@ -26,17 +26,33 @@ CREATE TABLE IF NOT EXISTS items (
     first_seen_run INTEGER REFERENCES runs(id),
     UNIQUE(source, external_id)
 );
+CREATE TABLE IF NOT EXISTS themes (
+    id INTEGER PRIMARY KEY,
+    run_id INTEGER NOT NULL REFERENCES runs(id),
+    name TEXT NOT NULL,
+    thesis TEXT NOT NULL,
+    novelty REAL, demand REAL, upside REAL,
+    status TEXT DEFAULT 'new'          -- new | escalating | recurring (model-judged)
+);
 CREATE TABLE IF NOT EXISTS candidates (
     id INTEGER PRIMARY KEY,
     run_id INTEGER NOT NULL REFERENCES runs(id),
+    theme_id INTEGER NOT NULL REFERENCES themes(id),
     ticker TEXT NOT NULL,
     company TEXT DEFAULT '',
-    theme TEXT NOT NULL,
-    thesis TEXT NOT NULL,
-    novelty REAL, demand REAL, upside REAL, composite REAL,
+    role TEXT DEFAULT '',
+    composite REAL,
     evidence_urls TEXT DEFAULT '[]',
     enrichment TEXT DEFAULT '{}',
-    flags TEXT DEFAULT '[]'
+    flags TEXT DEFAULT '[]',
+    flag_price REAL,                   -- price when flagged (outcome tracking)
+    flag_date TEXT
+);
+CREATE TABLE IF NOT EXISTS term_stats (
+    run_id INTEGER NOT NULL REFERENCES runs(id),
+    term TEXT NOT NULL,
+    doc_count INTEGER NOT NULL,
+    PRIMARY KEY (run_id, term)
 );
 """
 
@@ -52,10 +68,46 @@ class Item:
     published_at: str | None  # ISO 8601 UTC
 
 
+def _migrate_v1_candidates(conn: sqlite3.Connection):
+    """v1 stored theme/thesis denormalized on candidates; move them to themes."""
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(candidates)")}
+    if not cols or "theme_id" in cols:
+        return
+    rows = conn.execute("SELECT * FROM candidates ORDER BY id").fetchall()
+    conn.execute("ALTER TABLE candidates RENAME TO candidates_v1")
+    conn.executescript(SCHEMA)  # recreate candidates (and themes) in v2 shape
+    theme_ids: dict[tuple, int] = {}
+    for r in rows:
+        key = (r["run_id"], r["theme"])
+        if key not in theme_ids:
+            cur = conn.execute(
+                "INSERT INTO themes (run_id, name, thesis, novelty, demand, upside) "
+                "VALUES (?,?,?,?,?,?)",
+                (r["run_id"], r["theme"], r["thesis"], r["novelty"], r["demand"], r["upside"]),
+            )
+            theme_ids[key] = cur.lastrowid
+        enrichment = json.loads(r["enrichment"] or "{}")
+        run_date = conn.execute(
+            "SELECT started_at FROM runs WHERE id=?", (r["run_id"],)
+        ).fetchone()
+        conn.execute(
+            """INSERT INTO candidates
+               (run_id, theme_id, ticker, company, composite, evidence_urls,
+                enrichment, flags, flag_price, flag_date)
+               VALUES (?,?,?,?,?,?,?,?,?,?)""",
+            (r["run_id"], theme_ids[key], r["ticker"], r["company"], r["composite"],
+             r["evidence_urls"], r["enrichment"], r["flags"],
+             enrichment.get("price"), run_date["started_at"] if run_date else None),
+        )
+    conn.execute("DROP TABLE candidates_v1")
+    conn.commit()
+
+
 def connect() -> sqlite3.Connection:
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA)
+    _migrate_v1_candidates(conn)
     return conn
 
 
@@ -76,7 +128,7 @@ def finish_run(conn, run_id: int, item_count: int, new_item_count: int, shortlis
     conn.commit()
 
 
-def upsert_items(conn, run_id: int, items: list[Item]) -> int:
+def upsert_items(conn, run_id: int | None, items: list[Item]) -> int:
     """Insert new items; return count of items not seen before."""
     new = 0
     for it in items:
@@ -99,32 +151,44 @@ def upsert_items(conn, run_id: int, items: list[Item]) -> int:
     return new
 
 
-def save_candidates(conn, run_id: int, candidates: list[dict]):
+def save_results(conn, run_id: int, candidates: list[dict]):
+    """Persist candidates grouped into themes. Each candidate dict carries its
+    theme fields (theme, thesis, novelty, demand, upside, theme_status)."""
+    now = datetime.now(timezone.utc).isoformat()
+    theme_ids: dict[str, int] = {}
     for c in candidates:
+        name = c["theme"]
+        if name not in theme_ids:
+            cur = conn.execute(
+                "INSERT INTO themes (run_id, name, thesis, novelty, demand, upside, status) "
+                "VALUES (?,?,?,?,?,?,?)",
+                (run_id, name, c["thesis"], c.get("novelty"), c.get("demand"),
+                 c.get("upside"), c.get("theme_status", "new")),
+            )
+            theme_ids[name] = cur.lastrowid
         conn.execute(
             """INSERT INTO candidates
-               (run_id, ticker, company, theme, thesis, novelty, demand, upside,
-                composite, evidence_urls, enrichment, flags)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
-            (run_id, c["ticker"], c.get("company", ""), c["theme"], c["thesis"],
-             c.get("novelty"), c.get("demand"), c.get("upside"), c.get("composite"),
+               (run_id, theme_id, ticker, company, role, composite, evidence_urls,
+                enrichment, flags, flag_price, flag_date)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+            (run_id, theme_ids[name], c["ticker"], c.get("company", ""),
+             c.get("role", ""), c.get("composite"),
              json.dumps(c.get("evidence_urls", [])),
              json.dumps(c.get("enrichment", {})),
-             json.dumps(c.get("flags", []))),
+             json.dumps(c.get("flags", [])),
+             c.get("enrichment", {}).get("price"), now),
         )
     conn.commit()
 
 
-def prior_tickers(conn, before_run: int) -> set[str]:
-    rows = conn.execute(
-        "SELECT DISTINCT ticker FROM candidates WHERE run_id < ?", (before_run,)
-    ).fetchall()
-    return {r["ticker"] for r in rows}
-
-
 def candidates_for_run(conn, run_id: int) -> list[dict]:
+    """Candidates joined with their theme, in report shape."""
     rows = conn.execute(
-        "SELECT * FROM candidates WHERE run_id=? ORDER BY composite DESC", (run_id,)
+        """SELECT c.*, t.name AS theme, t.thesis, t.novelty, t.demand, t.upside,
+                  t.status AS theme_status
+           FROM candidates c JOIN themes t ON t.id = c.theme_id
+           WHERE c.run_id=? ORDER BY c.composite DESC""",
+        (run_id,),
     ).fetchall()
     out = []
     for r in rows:
@@ -134,6 +198,49 @@ def candidates_for_run(conn, run_id: int) -> list[dict]:
         d["flags"] = json.loads(d["flags"])
         out.append(d)
     return out
+
+
+def prior_tickers(conn, before_run: int) -> set[str]:
+    rows = conn.execute(
+        "SELECT DISTINCT ticker FROM candidates WHERE run_id < ?", (before_run,)
+    ).fetchall()
+    return {r["ticker"] for r in rows}
+
+
+def prior_theme_summaries(conn, before_run: int, limit: int = 40) -> list[dict]:
+    """Recent themes for the novelty-memory prompt: name, last seen, best scores."""
+    rows = conn.execute(
+        """SELECT name, MAX(run_id) AS last_run, COUNT(DISTINCT run_id) AS runs_seen,
+                  MAX(novelty) AS novelty, MAX(demand) AS demand, MAX(upside) AS upside
+           FROM themes WHERE run_id < ?
+           GROUP BY name ORDER BY last_run DESC LIMIT ?""",
+        (before_run, limit),
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def save_term_stats(conn, run_id: int, counts: dict[str, int]):
+    conn.executemany(
+        "INSERT OR REPLACE INTO term_stats (run_id, term, doc_count) VALUES (?,?,?)",
+        [(run_id, t, c) for t, c in counts.items()],
+    )
+    conn.commit()
+
+
+def baseline_term_counts(conn, before_run: int, window: int = 5) -> dict[str, float]:
+    """Average doc_count per term over the last `window` scan runs."""
+    run_ids = [r["id"] for r in conn.execute(
+        "SELECT DISTINCT run_id AS id FROM term_stats WHERE run_id < ? ORDER BY run_id DESC LIMIT ?",
+        (before_run, window),
+    )]
+    if not run_ids:
+        return {}
+    ph = ",".join("?" * len(run_ids))
+    rows = conn.execute(
+        f"SELECT term, SUM(doc_count) AS total FROM term_stats WHERE run_id IN ({ph}) GROUP BY term",
+        run_ids,
+    ).fetchall()
+    return {r["term"]: r["total"] / len(run_ids) for r in rows}
 
 
 def latest_run_id(conn) -> int | None:
