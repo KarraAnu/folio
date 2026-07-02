@@ -1,0 +1,150 @@
+"""Semantic analysis via Claude Code headless mode (`claude -p`).
+
+Runs under the user's Claude subscription — no API key or per-token billing.
+"""
+import glob
+import json
+import os
+import shutil
+import subprocess
+
+from .db import Item
+
+EXTRACT_PROMPT = """You are an equity idea scout. Below is a numbered list of recent media items
+(social posts, news headlines, press releases). Your job is to find NOVEL or NEWLY IN-DEMAND ideas,
+products, technologies, or behavioral shifts that could translate into stock upside over the next
+6-24 months — not just companies people are already naming as stock picks.
+
+For each idea you find:
+- Map it to 1-3 publicly traded companies (US-listed preferred). Include non-obvious
+  "picks and shovels" plays, not only the headline company.
+- Score 1-10: novelty (how early/underappreciated), demand (strength of evidence in these items),
+  upside (potential magnitude if the idea plays out).
+- Cite the item numbers you drew on.
+
+Rules:
+- Only real, currently listed tickers. If unsure a company is public, skip it.
+- Skip broad macro takes ("rates will fall") and meme-only ticker hype with no underlying idea.
+- Prefer fewer, higher-conviction ideas over many weak ones. Up to 10 ideas.
+
+Respond with ONLY a JSON object, no markdown fences, matching:
+{"ideas": [{"theme": str, "thesis": str, "tickers": [{"ticker": str, "company": str, "role": str}],
+"novelty": int, "demand": int, "upside": int, "evidence_items": [int]}]}
+
+MEDIA ITEMS:
+"""
+
+MERGE_PROMPT = """You are an equity idea scout consolidating results from multiple analysis batches.
+Below are candidate ideas extracted from different chunks of a media scan. Merge duplicates
+(same theme or same core idea), keep the strongest thesis wording, union their tickers and
+evidence URLs, and re-score merged ideas considering all evidence. Then rank by overall
+attractiveness and keep at most {max_candidates} ticker-level candidates.
+
+Flatten to one entry per (ticker, theme) pair. composite = (novelty + demand + upside) / 3.
+
+Respond with ONLY a JSON object, no markdown fences, matching:
+{{"candidates": [{{"ticker": str, "company": str, "theme": str, "thesis": str, "role": str,
+"novelty": int, "demand": int, "upside": int, "composite": float, "evidence_urls": [str]}}]}}
+
+CANDIDATE IDEAS:
+"""
+
+
+def claude_bin() -> str:
+    """Resolve the claude CLI: $CLAUDE_BIN, then PATH, then the desktop-app bundle."""
+    if os.environ.get("CLAUDE_BIN"):
+        return os.environ["CLAUDE_BIN"]
+    if found := shutil.which("claude"):
+        return found
+    bundled = sorted(glob.glob(
+        os.path.expanduser(
+            "~/Library/Application Support/Claude/claude-code/*/claude.app/Contents/MacOS/claude")
+    ))
+    if bundled:
+        return bundled[-1]  # highest version
+    raise RuntimeError(
+        "claude CLI not found. Install it (https://claude.ai/install.sh) or set CLAUDE_BIN."
+    )
+
+
+def _run_claude(prompt: str, timeout: int = 600) -> dict:
+    """Invoke `claude -p` headless and parse the JSON payload from its result."""
+    proc = subprocess.run(
+        [claude_bin(), "-p", "--output-format", "json"],
+        input=prompt,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"claude -p failed (exit {proc.returncode}): {proc.stderr[:500]}")
+    envelope = json.loads(proc.stdout)
+    if envelope.get("is_error"):
+        raise RuntimeError(f"claude -p error: {envelope.get('result', 'unknown')}")
+    text = envelope.get("result", "")
+    # tolerate accidental markdown fences
+    text = text.strip()
+    if text.startswith("```"):
+        text = text.split("```")[1]
+        text = text.removeprefix("json").strip()
+    start, end = text.find("{"), text.rfind("}")
+    if start == -1 or end == -1:
+        raise ValueError(f"no JSON object in claude output: {text[:300]}")
+    return json.loads(text[start:end + 1])
+
+
+def _call_with_retry(prompt: str) -> dict:
+    try:
+        return _run_claude(prompt)
+    except (ValueError, json.JSONDecodeError) as e:
+        print(f"  analyze: malformed output ({e}); retrying once")
+        return _run_claude(prompt)
+
+
+def _format_items(items: list[Item]) -> str:
+    lines = []
+    for i, it in enumerate(items):
+        body = f" | {it.body[:200]}" if it.body else ""
+        lines.append(f"{i}. [{it.source}] {it.title}{body} | eng={int(it.engagement)}")
+    return "\n".join(lines)
+
+
+def analyze(items: list[Item], cfg: dict) -> list[dict]:
+    """Chunked extraction + one merge pass. Returns ranked candidate dicts."""
+    chunk_size = cfg["analyze"]["chunk_size"]
+    chunks = [items[i:i + chunk_size] for i in range(0, len(items), chunk_size)]
+
+    all_ideas = []
+    for n, chunk in enumerate(chunks, 1):
+        print(f"  analyze: chunk {n}/{len(chunks)} ({len(chunk)} items) -> claude -p")
+        result = _call_with_retry(EXTRACT_PROMPT + _format_items(chunk))
+        for idea in result.get("ideas", []):
+            # resolve evidence item numbers to URLs now, while the chunk indexing is in scope
+            urls = []
+            for idx in idea.get("evidence_items", []):
+                if isinstance(idx, int) and 0 <= idx < len(chunk):
+                    urls.append(chunk[idx].url)
+            idea["evidence_urls"] = urls
+            idea.pop("evidence_items", None)
+            all_ideas.append(idea)
+
+    if not all_ideas:
+        return []
+
+    print(f"  analyze: merging {len(all_ideas)} raw ideas -> claude -p")
+    merged = _call_with_retry(
+        MERGE_PROMPT.format(max_candidates=cfg["analyze"]["max_candidates"])
+        + json.dumps(all_ideas, indent=1)
+    )
+    candidates = merged.get("candidates", [])
+    # defensive: normalize + drop malformed entries
+    clean = []
+    for c in candidates:
+        if not c.get("ticker") or not c.get("thesis"):
+            continue
+        c["ticker"] = str(c["ticker"]).upper().strip()
+        c.setdefault("composite",
+                     round((c.get("novelty", 0) + c.get("demand", 0) + c.get("upside", 0)) / 3, 1))
+        clean.append(c)
+    clean.sort(key=lambda c: c["composite"], reverse=True)
+    return clean[: cfg["analyze"]["max_candidates"]]

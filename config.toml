@@ -1,0 +1,41 @@
+# Media stock scanner configuration.
+# All lists are editable; the scanner reads this file at startup.
+
+[reddit]
+subreddits = [
+    "stocks",
+    "investing",
+    "technology",
+    "gadgets",
+    "wallstreetbets",
+    "Futurology",
+]
+posts_per_subreddit = 50
+
+[hackernews]
+pages = 2  # 20 stories per page from Algolia front-page/top queries
+
+[rss]
+feeds = [
+    "https://techcrunch.com/feed/",
+    "https://feeds.arstechnica.com/arstechnica/index",
+    "https://www.theverge.com/rss/index.xml",
+    "https://www.cnbc.com/id/19854910/device/rss/rss.html",  # CNBC Technology
+]
+
+[fmp]
+# Endpoints hit only when FMP_API_KEY is set in .env
+news_limit = 50
+press_release_limit = 30
+
+[prefilter]
+shortlist_size = 120
+recency_half_life_hours = 36
+
+[analyze]
+chunk_size = 40          # shortlisted items per claude -p call
+max_candidates = 15      # final ranked candidates in the report
+
+[enrich]
+microcap_threshold_usd = 300_000_000
+ran_up_3mo_pct = 80      # flag if 3-month price change exceeds this
