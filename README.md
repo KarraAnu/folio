@@ -23,6 +23,7 @@ uv run scanner scan --dry-run   # ingest + prefilter only (free, no Claude calls
 uv run scanner scan             # full pipeline -> reports/YYYY-MM-DD.md
 uv run scanner report          # re-render latest report
 uv run scanner history         # candidates across all runs
+uv run scanner dashboard       # generate + open reports/dashboard.html
 ```
 
 Sources, thresholds, and scoring knobs live in `config.toml`.

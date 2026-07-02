@@ -66,6 +66,9 @@ def scan(dry_run: bool):
     path = write_report(render(candidates, run_id, recurring, stats))
     print(f"report written: {path}")
 
+    from .dashboard import write_dashboard
+    print(f"dashboard updated: {write_dashboard(conn)}")
+
 
 @main.command()
 def report():
@@ -82,6 +85,21 @@ def report():
     recurring = db.prior_tickers(conn, run_id)
     path = write_report(render(candidates, run_id, recurring, stats))
     print(f"report written: {path}")
+
+
+@main.command()
+@click.option("--no-open", is_flag=True, help="Generate only; don't open in browser.")
+def dashboard(no_open: bool):
+    """Generate reports/dashboard.html from the scan history and open it."""
+    import webbrowser
+
+    from .dashboard import write_dashboard
+
+    conn = db.connect()
+    path = write_dashboard(conn)
+    print(f"dashboard written: {path}")
+    if not no_open:
+        webbrowser.open(f"file://{path}")
 
 
 @main.command()

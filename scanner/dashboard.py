@@ -1,0 +1,207 @@
+"""Generate a self-contained HTML dashboard from the SQLite history.
+
+No server, no JS dependencies — data is embedded as JSON and rendered
+client-side, so the file can be opened directly or re-generated after each scan.
+"""
+import json
+
+from .config import REPORTS_DIR
+
+TEMPLATE = """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Media Stock Scanner</title>
+<style>
+  :root { --bg:#11151c; --panel:#1a212c; --text:#dde4ee; --dim:#8b96a8;
+          --accent:#5eb0ff; --green:#4ade80; --amber:#fbbf24; }
+  body { background:var(--bg); color:var(--text); font:14px/1.5 -apple-system,
+         "Segoe UI", sans-serif; margin:0; padding:24px 32px; }
+  h1 { font-size:20px; margin:0 0 4px; }
+  h2 { font-size:15px; color:var(--dim); margin:28px 0 10px; text-transform:uppercase;
+       letter-spacing:.08em; }
+  .sub { color:var(--dim); margin-bottom:20px; }
+  input, select { background:var(--panel); color:var(--text); border:1px solid #2b3546;
+        border-radius:6px; padding:6px 10px; margin-right:8px; font-size:13px; }
+  table { border-collapse:collapse; width:100%; background:var(--panel);
+          border-radius:8px; overflow:hidden; }
+  th, td { text-align:left; padding:8px 12px; border-bottom:1px solid #232c3a;
+           vertical-align:top; }
+  th { color:var(--dim); font-weight:600; cursor:pointer; user-select:none;
+       white-space:nowrap; }
+  tr:hover td { background:#202938; }
+  .tick { font-weight:700; color:var(--accent); white-space:nowrap; }
+  .score { font-weight:700; }
+  .new { color:var(--green); font-weight:600; }
+  .flag { color:var(--amber); font-size:12px; }
+  .thesis { color:var(--dim); font-size:13px; max-width:640px; }
+  .bar { display:inline-block; height:10px; background:var(--accent);
+         border-radius:3px; margin-right:8px; vertical-align:middle; }
+  a { color:var(--accent); text-decoration:none; }
+  details summary { cursor:pointer; color:var(--accent); font-size:12px; }
+  .evidence a { display:block; font-size:12px; color:var(--dim); }
+</style>
+</head>
+<body>
+<h1>Media Stock Scanner</h1>
+<div class="sub" id="runinfo"></div>
+
+<h2>Latest candidates</h2>
+<div style="margin-bottom:10px">
+  <input id="q" placeholder="filter ticker / theme / thesis..." size="34">
+  <select id="runsel"></select>
+</div>
+<table id="cands">
+  <thead><tr>
+    <th data-k="ticker">Ticker</th><th data-k="company">Company</th>
+    <th data-k="theme">Theme</th><th data-k="composite">Score</th>
+    <th data-k="novelty">N</th><th data-k="demand">D</th><th data-k="upside">U</th>
+    <th>Details</th>
+  </tr></thead>
+  <tbody></tbody>
+</table>
+
+<h2>Recurring tickers across runs (persistence = demand signal)</h2>
+<table id="recur"><thead><tr>
+  <th>Ticker</th><th>Runs seen</th><th></th><th>Best score</th><th>Latest theme</th>
+</tr></thead><tbody></tbody></table>
+
+<h2>Runs</h2>
+<table id="runs"><thead><tr>
+  <th>Run</th><th>Date (UTC)</th><th>Items</th><th>New</th><th>Shortlist</th><th>Candidates</th>
+</tr></thead><tbody></tbody></table>
+
+<script>
+const DATA = __DATA__;
+
+const runsel = document.getElementById("runsel");
+const runsWithCands = DATA.runs.filter(r => r.candidates > 0);
+runsWithCands.forEach(r => {
+  const o = document.createElement("option");
+  o.value = r.id; o.textContent = `run ${r.id} — ${r.date}`;
+  runsel.appendChild(o);
+});
+if (runsWithCands.length) runsel.value = runsWithCands[runsWithCands.length-1].id;
+
+let sortKey = "composite", sortDir = -1;
+
+function esc(s) { const d = document.createElement("span"); d.textContent = s ?? ""; return d.innerHTML; }
+
+function renderCands() {
+  const q = document.getElementById("q").value.toLowerCase();
+  const run = Number(runsel.value);
+  let rows = DATA.candidates.filter(c => c.run_id === run);
+  if (q) rows = rows.filter(c =>
+    (c.ticker + " " + c.company + " " + c.theme + " " + c.thesis).toLowerCase().includes(q));
+  rows.sort((a,b) => (a[sortKey] > b[sortKey] ? 1 : -1) * sortDir);
+  document.querySelector("#cands tbody").innerHTML = rows.map(c => `
+    <tr>
+      <td class="tick">${esc(c.ticker)}${c.is_new ? ' <span class="new">new</span>' : ''}</td>
+      <td>${esc(c.company)}<br><span class="thesis">${esc(c.meta)}</span></td>
+      <td>${esc(c.theme)}</td>
+      <td class="score">${c.composite ?? "?"}</td>
+      <td>${c.novelty ?? ""}</td><td>${c.demand ?? ""}</td><td>${c.upside ?? ""}</td>
+      <td><details><summary>thesis + evidence</summary>
+        <div class="thesis">${esc(c.thesis)}</div>
+        ${c.flags.length ? `<div class="flag">⚠️ ${esc(c.flags.join(" · "))}</div>` : ""}
+        <div class="evidence">${c.evidence_urls.map(u =>
+          `<a href="${esc(u)}" target="_blank">${esc(u)}</a>`).join("")}</div>
+      </details></td>
+    </tr>`).join("");
+}
+
+document.getElementById("q").addEventListener("input", renderCands);
+runsel.addEventListener("change", renderCands);
+document.querySelectorAll("#cands th[data-k]").forEach(th =>
+  th.addEventListener("click", () => {
+    const k = th.dataset.k;
+    sortDir = (sortKey === k) ? -sortDir : (k === "ticker" || k === "company" ? 1 : -1);
+    sortKey = k; renderCands();
+  }));
+
+const maxRuns = Math.max(1, ...DATA.recurring.map(r => r.runs));
+document.querySelector("#recur tbody").innerHTML = DATA.recurring.length
+  ? DATA.recurring.map(r => `
+    <tr><td class="tick">${esc(r.ticker)}</td><td>${r.runs}</td>
+    <td><span class="bar" style="width:${120 * r.runs / maxRuns}px"></span></td>
+    <td>${r.best}</td><td class="thesis">${esc(r.latest_theme)}</td></tr>`).join("")
+  : '<tr><td colspan="5" class="thesis">nothing recurring yet — needs 2+ scans</td></tr>';
+
+document.querySelector("#runs tbody").innerHTML = DATA.runs.slice().reverse().map(r => `
+  <tr><td>${r.id}</td><td>${r.date}</td><td>${r.items}</td>
+  <td>${r.new_items}</td><td>${r.shortlist}</td><td>${r.candidates}</td></tr>`).join("");
+
+document.getElementById("runinfo").textContent =
+  `${DATA.runs.length} runs · ${DATA.candidates.length} candidate rows · generated ${DATA.generated}`;
+renderCands();
+</script>
+</body>
+</html>
+"""
+
+
+def build_data(conn) -> dict:
+    from datetime import datetime, timezone
+
+    runs = [
+        {
+            "id": r["id"],
+            "date": (r["started_at"] or "")[:16].replace("T", " "),
+            "items": r["item_count"],
+            "new_items": r["new_item_count"],
+            "shortlist": r["shortlist_count"],
+            "candidates": conn.execute(
+                "SELECT COUNT(*) FROM candidates WHERE run_id=?", (r["id"],)
+            ).fetchone()[0],
+        }
+        for r in conn.execute("SELECT * FROM runs WHERE finished_at IS NOT NULL ORDER BY id")
+    ]
+
+    candidates = []
+    seen_before: set[str] = set()
+    for r in conn.execute("SELECT * FROM candidates ORDER BY run_id"):
+        d = dict(r)
+        e = json.loads(d.pop("enrichment") or "{}")
+        meta_parts = [p for p in (
+            e.get("sector"),
+            f"mkt cap ${e['market_cap'] / 1e9:.1f}B" if e.get("market_cap") else None,
+            f"3M {e['chg_3m_pct']:+.0f}%" if e.get("chg_3m_pct") is not None else None,
+        ) if p]
+        candidates.append({
+            **{k: d[k] for k in ("run_id", "ticker", "company", "theme", "thesis",
+                                 "novelty", "demand", "upside", "composite")},
+            "evidence_urls": json.loads(d["evidence_urls"]),
+            "flags": json.loads(d["flags"]),
+            "meta": " · ".join(meta_parts),
+            "is_new": d["ticker"] not in seen_before,
+        })
+        seen_before.add(d["ticker"])
+
+    recurring = [
+        {
+            "ticker": r["ticker"], "runs": r["runs"], "best": r["best"],
+            "latest_theme": r["latest_theme"],
+        }
+        for r in conn.execute(
+            """SELECT ticker, COUNT(DISTINCT run_id) AS runs, MAX(composite) AS best,
+                      (SELECT theme FROM candidates c2 WHERE c2.ticker = c.ticker
+                       ORDER BY run_id DESC LIMIT 1) AS latest_theme
+               FROM candidates c GROUP BY ticker HAVING runs > 1
+               ORDER BY runs DESC, best DESC"""
+        )
+    ]
+
+    return {
+        "runs": runs,
+        "candidates": candidates,
+        "recurring": recurring,
+        "generated": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+    }
+
+
+def write_dashboard(conn) -> str:
+    REPORTS_DIR.mkdir(exist_ok=True)
+    html = TEMPLATE.replace("__DATA__", json.dumps(build_data(conn)))
+    path = REPORTS_DIR / "dashboard.html"
+    path.write_text(html)
+    return str(path)
