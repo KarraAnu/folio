@@ -117,54 +117,67 @@ def dashboard(no_open: bool):
 
 @main.command()
 def performance():
-    """Returns since flag date for every tracked candidate (needs FMP key)."""
-    import httpx
-
+    """Backtest: fixed-horizon returns (2w/1m/3m) per candidate vs SPY (needs FMP key)."""
+    from .backtest import HORIZONS, spy_returns, update_returns
     from .config import fmp_api_key
-    from .sources.fmp import enrich_ticker
 
     load_config()
     if not fmp_api_key():
         raise click.ClickException("FMP_API_KEY required for performance tracking")
     conn = db.connect()
+
+    filled = update_returns(conn)
+    if filled:
+        print(f"computed {filled} newly elapsed horizon returns\n")
+
     rows = conn.execute(
-        """SELECT c.run_id, c.ticker, c.flag_price, c.flag_date, c.composite,
-                  t.name AS theme, t.status
+        """SELECT c.run_id, c.ticker, c.flag_date, c.composite,
+                  c.ret_2w, c.ret_1m, c.ret_3m, t.name AS theme, t.status
            FROM candidates c JOIN themes t ON t.id = c.theme_id
-           WHERE c.flag_price IS NOT NULL ORDER BY c.run_id, c.composite DESC"""
+           WHERE c.flag_date IS NOT NULL ORDER BY c.run_id, c.composite DESC"""
     ).fetchall()
     if not rows:
         print("no tracked candidates yet")
         return
 
-    from datetime import datetime, timezone
+    def fmt(v):
+        return f"{v:+.1f}%" if v is not None else "—"
 
-    prices: dict[str, float | None] = {}
-    with httpx.Client(timeout=20) as client:
-        for r in rows:
-            if r["ticker"] not in prices:
-                data = enrich_ticker(client, r["ticker"])
-                prices[r["ticker"]] = data.get("price") if data else None
-
-    print(f"{'run':>3}  {'ticker':<7}{'flagged':<12}{'days':>5}  {'flag$':>9}  "
-          f"{'now$':>9}  {'return':>8}  score  theme")
-    total_ret, counted = 0.0, 0
+    print(f"{'run':>3}  {'ticker':<7}{'flagged':<12}{'2w':>8}{'1m':>8}{'3m':>8}  score  theme")
     for r in rows:
-        now = prices.get(r["ticker"])
-        days = (datetime.now(timezone.utc)
-                - datetime.fromisoformat(r["flag_date"])).days if r["flag_date"] else "?"
-        if now and r["flag_price"]:
-            ret = (now / r["flag_price"] - 1) * 100
-            total_ret += ret
-            counted += 1
-            ret_s = f"{ret:+.1f}%"
-        else:
-            ret_s = "?"
-        print(f"{r['run_id']:>3}  {r['ticker']:<7}{(r['flag_date'] or '?')[:10]:<12}"
-              f"{days:>5}  {r['flag_price'] or 0:>9.2f}  {now or 0:>9.2f}  {ret_s:>8}  "
-              f"{r['composite'] or '?':<5}  {r['theme'][:50]}")
-    if counted:
-        print(f"\navg return across {counted} tracked candidates: {total_ret / counted:+.1f}%")
+        print(f"{r['run_id']:>3}  {r['ticker']:<7}{r['flag_date'][:10]:<12}"
+              f"{fmt(r['ret_2w']):>8}{fmt(r['ret_1m']):>8}{fmt(r['ret_3m']):>8}  "
+              f"{r['composite'] or '?':<5}  {r['theme'][:45]}")
+
+    # aggregates vs SPY per horizon
+    spy = spy_returns(conn)
+    print()
+    any_elapsed = False
+    for col in HORIZONS:
+        vals = [(r[col], spy.get(r["run_id"], {}).get(col))
+                for r in rows if r[col] is not None]
+        if not vals:
+            continue
+        any_elapsed = True
+        avg = sum(v for v, _ in vals) / len(vals)
+        spy_vals = [s for _, s in vals if s is not None]
+        line = f"{col.removeprefix('ret_')}: avg {avg:+.1f}% across {len(vals)}"
+        if spy_vals:
+            spy_avg = sum(spy_vals) / len(spy_vals)
+            line += f" | SPY {spy_avg:+.1f}% | alpha {avg - spy_avg:+.1f}%"
+        print(line)
+
+    if not any_elapsed:
+        print("no horizons elapsed yet — shortest window is 2 weeks after flag date")
+        return
+
+    # crude calibration: do higher scores earn more?
+    for label, lo, hi in (("score >= 7", 7.0, 99.0), ("score < 7", 0.0, 7.0)):
+        vals = [r["ret_1m"] for r in rows
+                if r["ret_1m"] is not None and r["composite"] is not None
+                and lo <= r["composite"] < hi]
+        if vals:
+            print(f"1m return, {label}: {sum(vals) / len(vals):+.1f}% (n={len(vals)})")
 
 
 @main.command()

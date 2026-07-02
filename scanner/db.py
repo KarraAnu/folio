@@ -46,7 +46,9 @@ CREATE TABLE IF NOT EXISTS candidates (
     enrichment TEXT DEFAULT '{}',
     flags TEXT DEFAULT '[]',
     flag_price REAL,                   -- price when flagged (outcome tracking)
-    flag_date TEXT
+    flag_date TEXT,
+    base_close REAL,                   -- first EOD close on/after flag date
+    ret_2w REAL, ret_1m REAL, ret_3m REAL   -- pct returns, filled once horizon elapses
 );
 CREATE TABLE IF NOT EXISTS term_stats (
     run_id INTEGER NOT NULL REFERENCES runs(id),
@@ -103,11 +105,20 @@ def _migrate_v1_candidates(conn: sqlite3.Connection):
     conn.commit()
 
 
+def _migrate_add_columns(conn: sqlite3.Connection):
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(candidates)")}
+    for col in ("base_close", "ret_2w", "ret_1m", "ret_3m"):
+        if col not in cols:
+            conn.execute(f"ALTER TABLE candidates ADD COLUMN {col} REAL")
+    conn.commit()
+
+
 def connect() -> sqlite3.Connection:
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA)
     _migrate_v1_candidates(conn)
+    _migrate_add_columns(conn)
     return conn
 
 
