@@ -72,6 +72,29 @@ def scan(dry_run: bool):
     candidates = enrich(candidates, cfg)
     print(f"candidates after enrichment: {len(candidates)}")
 
+    # stock_assist: deterministic deep scorecards + ETF theme expansion
+    from .numbers import deep_scorecards, scorecard_summary, theme_peers
+
+    scorecards = deep_scorecards([c["ticker"] for c in candidates], cfg)
+    for c in candidates:
+        row = scorecards.get(c["ticker"])
+        if not row:
+            continue
+        c.setdefault("enrichment", {})
+        c.setdefault("flags", [])
+        c["enrichment"]["scorecard"] = row
+        c["enrichment"]["scorecard_facts"] = scorecard_summary(row)
+        for f in row.get("flags", []):
+            if f not in c["flags"]:
+                c["flags"].append(f)
+    flagged = {c["ticker"] for c in candidates}
+    peers_by_keyword: dict[str, list[str]] = {}
+    for c in candidates:
+        kw = c.get("etf_keyword", "")
+        if kw and kw not in peers_by_keyword:
+            peers_by_keyword[kw] = theme_peers(kw, flagged, cfg)
+        c["etf_peers"] = peers_by_keyword.get(kw, [])
+
     recurring = db.prior_tickers(conn, run_id)
     db.save_results(conn, run_id, candidates)
     db.save_term_stats(conn, run_id, counts)

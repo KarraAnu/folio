@@ -32,7 +32,8 @@ CREATE TABLE IF NOT EXISTS themes (
     name TEXT NOT NULL,
     thesis TEXT NOT NULL,
     novelty REAL, demand REAL, upside REAL,
-    status TEXT DEFAULT 'new'          -- new | escalating | recurring (model-judged)
+    status TEXT DEFAULT 'new',         -- new | escalating | recurring (model-judged)
+    etf_peers TEXT DEFAULT '[]'        -- ETF-holdings expansion (stock_assist)
 );
 CREATE TABLE IF NOT EXISTS candidates (
     id INTEGER PRIMARY KEY,
@@ -110,6 +111,9 @@ def _migrate_add_columns(conn: sqlite3.Connection):
     for col in ("base_close", "ret_2w", "ret_1m", "ret_3m"):
         if col not in cols:
             conn.execute(f"ALTER TABLE candidates ADD COLUMN {col} REAL")
+    tcols = {r[1] for r in conn.execute("PRAGMA table_info(themes)")}
+    if tcols and "etf_peers" not in tcols:
+        conn.execute("ALTER TABLE themes ADD COLUMN etf_peers TEXT DEFAULT '[]'")
     conn.commit()
 
 
@@ -171,10 +175,11 @@ def save_results(conn, run_id: int, candidates: list[dict]):
         name = c["theme"]
         if name not in theme_ids:
             cur = conn.execute(
-                "INSERT INTO themes (run_id, name, thesis, novelty, demand, upside, status) "
-                "VALUES (?,?,?,?,?,?,?)",
+                "INSERT INTO themes (run_id, name, thesis, novelty, demand, upside, status, etf_peers) "
+                "VALUES (?,?,?,?,?,?,?,?)",
                 (run_id, name, c["thesis"], c.get("novelty"), c.get("demand"),
-                 c.get("upside"), c.get("theme_status", "new")),
+                 c.get("upside"), c.get("theme_status", "new"),
+                 json.dumps(c.get("etf_peers", []))),
             )
             theme_ids[name] = cur.lastrowid
         conn.execute(
@@ -196,7 +201,7 @@ def candidates_for_run(conn, run_id: int) -> list[dict]:
     """Candidates joined with their theme, in report shape."""
     rows = conn.execute(
         """SELECT c.*, t.name AS theme, t.thesis, t.novelty, t.demand, t.upside,
-                  t.status AS theme_status
+                  t.status AS theme_status, t.etf_peers
            FROM candidates c JOIN themes t ON t.id = c.theme_id
            WHERE c.run_id=? ORDER BY c.composite DESC""",
         (run_id,),
@@ -207,6 +212,7 @@ def candidates_for_run(conn, run_id: int) -> list[dict]:
         d["evidence_urls"] = json.loads(d["evidence_urls"])
         d["enrichment"] = json.loads(d["enrichment"])
         d["flags"] = json.loads(d["flags"])
+        d["etf_peers"] = json.loads(d["etf_peers"] or "[]")
         out.append(d)
     return out
 

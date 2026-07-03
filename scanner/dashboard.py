@@ -105,7 +105,9 @@ function renderCands() {
       <td>${c.novelty ?? ""}</td><td>${c.demand ?? ""}</td><td>${c.upside ?? ""}</td>
       <td><details><summary>thesis + evidence</summary>
         <div class="thesis">${esc(c.thesis)}</div>
+        ${(c.numbers || []).length ? `<div class="thesis"><b>Numbers:</b> ${esc(c.numbers.join(" · "))}</div>` : ""}
         ${c.flags.length ? `<div class="flag">⚠️ ${esc(c.flags.join(" · "))}</div>` : ""}
+        ${(c.etf_peers || []).length ? `<div class="thesis"><b>ETF peers:</b> ${esc(c.etf_peers.join(", "))}</div>` : ""}
         <div class="evidence">${c.evidence_urls.map(u =>
           `<a href="${esc(u)}" target="_blank">${esc(u)}</a>`).join("")}</div>
       </details></td>
@@ -163,7 +165,7 @@ def build_data(conn) -> dict:
     seen_before: set[str] = set()
     for r in conn.execute(
         """SELECT c.*, t.name AS theme, t.thesis, t.novelty, t.demand, t.upside,
-                  t.status AS theme_status
+                  t.status AS theme_status, t.etf_peers
            FROM candidates c JOIN themes t ON t.id = c.theme_id ORDER BY c.run_id"""
     ):
         d = dict(r)
@@ -180,6 +182,8 @@ def build_data(conn) -> dict:
             "evidence_urls": json.loads(d["evidence_urls"]),
             "flags": json.loads(d["flags"]),
             "meta": " · ".join(meta_parts),
+            "numbers": e.get("scorecard_facts", []),
+            "etf_peers": json.loads(d.get("etf_peers") or "[]"),
             "is_new": d["ticker"] not in seen_before,
         })
         seen_before.add(d["ticker"])

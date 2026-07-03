@@ -49,10 +49,13 @@ to judge true novelty and label each theme's status:
 - "recurring": seen before with no meaningful new development -> lower novelty accordingly
 
 Flatten to one entry per (ticker, theme) pair. composite = (novelty + demand + upside) / 3.
+Also give each theme an "etf_keyword": ONE lowercase word likely to appear in the names of
+thematic ETFs tracking it (e.g. "robotics", "uranium", "defense", "semiconductor",
+"infrastructure"). Use "" if no sensible fund keyword exists.
 
 Respond with ONLY a JSON object, no markdown fences, matching:
 {{"candidates": [{{"ticker": str, "company": str, "theme": str, "thesis": str, "role": str,
-"theme_status": "new"|"escalating"|"recurring",
+"theme_status": "new"|"escalating"|"recurring", "etf_keyword": str,
 "novelty": int, "demand": int, "upside": int, "composite": float, "evidence_urls": [str]}}]}}
 
 CANDIDATE IDEAS:
@@ -207,6 +210,8 @@ def analyze(items: list[Item], cfg: dict, prior_themes: list[dict] | None = None
         c["ticker"] = str(c["ticker"]).upper().strip()
         if c.get("theme_status") not in ("new", "escalating", "recurring"):
             c["theme_status"] = "new"
+        if not isinstance(c.get("etf_keyword"), str):
+            c["etf_keyword"] = ""
         c.setdefault("composite",
                      round(((c.get("novelty") or 0) + (c.get("demand") or 0)
                             + (c.get("upside") or 0)) / 3, 1))

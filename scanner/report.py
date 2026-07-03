@@ -68,8 +68,15 @@ def render(candidates: list[dict], run_id: int, recurring: set[str],
                 + (f" · {perf}" if perf else "")
             )
             lines.append("")
+        facts = (c.get("enrichment") or {}).get("scorecard_facts")
+        if facts:
+            lines.append("**Numbers** (stock_assist): " + " · ".join(facts))
+            lines.append("")
         if c.get("flags"):
             lines.append("⚠️ " + " · ".join(c["flags"]))
+            lines.append("")
+        if c.get("etf_peers"):
+            lines.append("**ETF-mapped peers to consider:** " + ", ".join(c["etf_peers"]))
             lines.append("")
         if c.get("evidence_urls"):
             lines.append("**Evidence:**")

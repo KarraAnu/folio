@@ -34,6 +34,12 @@ transcripts_limit = 8    # latest earnings-call transcripts (0 disables)
 top_n = 30
 max_chars = 1200
 
+[stock_assist]
+# deterministic numbers layer (github.com/KarraAnu/stock_assist, cloned locally)
+enabled = true
+path = "~/stock_assist"
+theme_peers = 5    # ETF-mapped peers per theme (0 disables expand_theme calls)
+
 [prefilter]
 shortlist_size = 120
 recency_half_life_hours = 36

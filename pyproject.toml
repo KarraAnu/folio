@@ -8,6 +8,10 @@ dependencies = [
     "feedparser>=6.0",
     "python-dotenv>=1.0",
     "click>=8.1",
+    "yfinance>=1.5.1",
+    "pandas>=3.0.3",
+    "numpy>=2.4.6",
+    "requests>=2.34.2",
 ]
 
 [project.scripts]
