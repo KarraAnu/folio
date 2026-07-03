@@ -61,9 +61,11 @@ def scan(dry_run: bool):
         return
 
     from .analyze import analyze
+    from .content import enrich_content
     from .enrich import enrich
     from .report import render, write_report
 
+    enrich_content(short, cfg)
     prior_themes = db.prior_theme_summaries(conn, before_run=run_id)
     candidates = analyze(short, cfg, prior_themes)
     print(f"candidates from analysis: {len(candidates)}")

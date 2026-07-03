@@ -11,9 +11,10 @@ import subprocess
 from .db import Item
 
 EXTRACT_PROMPT = """You are an equity idea scout. Below is a numbered list of recent media items
-(social posts, news headlines, press releases). Your job is to find NOVEL or NEWLY IN-DEMAND ideas,
-products, technologies, or behavioral shifts that could translate into stock upside over the next
-6-24 months — not just companies people are already naming as stock picks.
+(social posts, news headlines, press releases, earnings-call excerpts) — some include top comments
+or article excerpts. Your job is to find NOVEL or NEWLY IN-DEMAND ideas, products, technologies,
+or behavioral shifts that could translate into stock upside over the next 6-24 months — not just
+companies people are already naming as stock picks.
 
 For each idea you find:
 - Map it to 1-3 publicly traded companies (US-listed preferred). Include non-obvious
@@ -78,8 +79,27 @@ def claude_bin() -> str:
     )
 
 
+def parse_claude_output(stdout: str) -> dict:
+    """Extract the JSON payload from a `claude -p --output-format json` envelope.
+
+    Raises RuntimeError on an error envelope, ValueError/JSONDecodeError on
+    unparseable payloads.
+    """
+    envelope = json.loads(stdout)
+    if envelope.get("is_error"):
+        raise RuntimeError(f"claude -p error: {envelope.get('result', 'unknown')}")
+    text = envelope.get("result", "").strip()
+    # tolerate accidental markdown fences
+    if text.startswith("```"):
+        text = text.split("```")[1]
+        text = text.removeprefix("json").strip()
+    start, end = text.find("{"), text.rfind("}")
+    if start == -1 or end == -1:
+        raise ValueError(f"no JSON object in claude output: {text[:300]}")
+    return json.loads(text[start:end + 1])
+
+
 def _run_claude(prompt: str, timeout: int = 600) -> dict:
-    """Invoke `claude -p` headless and parse the JSON payload from its result."""
     proc = subprocess.run(
         [claude_bin(), "-p", "--output-format", "json"],
         input=prompt,
@@ -89,19 +109,7 @@ def _run_claude(prompt: str, timeout: int = 600) -> dict:
     )
     if proc.returncode != 0:
         raise RuntimeError(f"claude -p failed (exit {proc.returncode}): {proc.stderr[:500]}")
-    envelope = json.loads(proc.stdout)
-    if envelope.get("is_error"):
-        raise RuntimeError(f"claude -p error: {envelope.get('result', 'unknown')}")
-    text = envelope.get("result", "")
-    # tolerate accidental markdown fences
-    text = text.strip()
-    if text.startswith("```"):
-        text = text.split("```")[1]
-        text = text.removeprefix("json").strip()
-    start, end = text.find("{"), text.rfind("}")
-    if start == -1 or end == -1:
-        raise ValueError(f"no JSON object in claude output: {text[:300]}")
-    return json.loads(text[start:end + 1])
+    return parse_claude_output(proc.stdout)
 
 
 def _call_with_retry(prompt: str) -> dict:
@@ -115,20 +123,50 @@ def _call_with_retry(prompt: str) -> dict:
 def _format_items(items: list[Item]) -> str:
     lines = []
     for i, it in enumerate(items):
-        body = f" | {it.body[:200]}" if it.body else ""
+        body = f" | {it.body[:600]}" if it.body else ""
         lines.append(f"{i}. [{it.source}] {it.title}{body} | eng={int(it.engagement)}")
     return "\n".join(lines)
 
 
+def _flatten_ideas(ideas: list[dict]) -> list[dict]:
+    """Fallback when the merge pass fails: local flatten, no dedup/status judgment."""
+    out, seen = [], set()
+    for idea in ideas:
+        for t in idea.get("tickers", []):
+            key = (str(t.get("ticker", "")).upper(), idea.get("theme", ""))
+            if not key[0] or key in seen:
+                continue
+            seen.add(key)
+            out.append({
+                "ticker": key[0],
+                "company": t.get("company", ""),
+                "role": t.get("role", ""),
+                "theme": idea.get("theme", ""),
+                "thesis": idea.get("thesis", ""),
+                "theme_status": "new",
+                "novelty": idea.get("novelty"),
+                "demand": idea.get("demand"),
+                "upside": idea.get("upside"),
+                "evidence_urls": idea.get("evidence_urls", []),
+            })
+    return out
+
+
 def analyze(items: list[Item], cfg: dict, prior_themes: list[dict] | None = None) -> list[dict]:
-    """Chunked extraction + one merge pass. Returns ranked candidate dicts."""
+    """Chunked extraction + one merge pass. Degrades gracefully: failed chunks are
+    skipped; a failed merge falls back to a local flatten. Returns ranked candidates."""
     chunk_size = cfg["analyze"]["chunk_size"]
     chunks = [items[i:i + chunk_size] for i in range(0, len(items), chunk_size)]
 
-    all_ideas = []
+    all_ideas, failed = [], 0
     for n, chunk in enumerate(chunks, 1):
         print(f"  analyze: chunk {n}/{len(chunks)} ({len(chunk)} items) -> claude -p")
-        result = _call_with_retry(EXTRACT_PROMPT + _format_items(chunk))
+        try:
+            result = _call_with_retry(EXTRACT_PROMPT + _format_items(chunk))
+        except Exception as e:
+            failed += 1
+            print(f"  analyze: chunk {n} failed ({e}); continuing without it")
+            continue
         for idea in result.get("ideas", []):
             # resolve evidence item numbers to URLs now, while the chunk indexing is in scope
             urls = []
@@ -138,7 +176,9 @@ def analyze(items: list[Item], cfg: dict, prior_themes: list[dict] | None = None
             idea["evidence_urls"] = urls
             idea.pop("evidence_items", None)
             all_ideas.append(idea)
-
+    if failed:
+        print(f"  analyze: WARNING — {failed}/{len(chunks)} chunks failed; "
+              "results are from a partial scan")
     if not all_ideas:
         return []
 
@@ -148,12 +188,17 @@ def analyze(items: list[Item], cfg: dict, prior_themes: list[dict] | None = None
         if prior_themes else
         "\n\nPREVIOUSLY FLAGGED THEMES: none (first scan) — label all themes \"new\"."
     )
-    merged = _call_with_retry(
-        MERGE_PROMPT.format(max_candidates=cfg["analyze"]["max_candidates"])
-        + json.dumps(all_ideas, indent=1)
-        + prior_block
-    )
-    candidates = merged.get("candidates", [])
+    try:
+        merged = _call_with_retry(
+            MERGE_PROMPT.format(max_candidates=cfg["analyze"]["max_candidates"])
+            + json.dumps(all_ideas, indent=1)
+            + prior_block
+        )
+        candidates = merged.get("candidates", [])
+    except Exception as e:
+        print(f"  analyze: merge failed ({e}); falling back to unmerged ideas")
+        candidates = _flatten_ideas(all_ideas)
+
     # defensive: normalize + drop malformed entries
     clean = []
     for c in candidates:
@@ -163,7 +208,8 @@ def analyze(items: list[Item], cfg: dict, prior_themes: list[dict] | None = None
         if c.get("theme_status") not in ("new", "escalating", "recurring"):
             c["theme_status"] = "new"
         c.setdefault("composite",
-                     round((c.get("novelty", 0) + c.get("demand", 0) + c.get("upside", 0)) / 3, 1))
+                     round(((c.get("novelty") or 0) + (c.get("demand") or 0)
+                            + (c.get("upside") or 0)) / 3, 1))
         clean.append(c)
     clean.sort(key=lambda c: c["composite"], reverse=True)
     return clean[: cfg["analyze"]["max_candidates"]]

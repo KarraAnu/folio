@@ -67,6 +67,38 @@ def fetch(cfg: dict) -> list[Item]:
                 engagement=1.0,
                 published_at=r.get("date") or r.get("publishedDate"),
             ))
+        items.extend(_fetch_transcripts(client, cfg))
+    return items
+
+
+def _fetch_transcripts(client: httpx.Client, cfg: dict) -> list[Item]:
+    """Latest earnings-call transcripts; the opening prepared remarks carry the
+    demand-inflection signal. Quietly skipped if the plan doesn't include them."""
+    limit = cfg["fmp"].get("transcripts_limit", 0)
+    if not limit:
+        return []
+    data = _get(client, "/stable/earning-call-transcript-latest", quiet=True, limit=limit)
+    if data is None:
+        data = _get(client, "/api/v4/batch_earning_call_transcript", quiet=True, limit=limit)
+    if not isinstance(data, list):
+        print("  fmp: earnings transcripts not available on this FMP plan — skipping")
+        return []
+    items = []
+    for t in data[:limit]:
+        sym = t.get("symbol")
+        content = (t.get("content") or "").strip()
+        if not sym or len(content) < 200:
+            continue
+        period = f"Q{t.get('quarter', '?')} {t.get('year', '?')}"
+        items.append(Item(
+            source="fmp/transcript",
+            external_id=f"{sym}-{period}",
+            title=f"[{sym}] earnings call {period} — prepared remarks",
+            body=content[:1500],
+            url="",
+            engagement=1.0,
+            published_at=t.get("date"),
+        ))
     return items
 
 

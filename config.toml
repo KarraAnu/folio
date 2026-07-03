@@ -27,6 +27,12 @@ feeds = [
 # Endpoints hit only when FMP_API_KEY is set in .env
 news_limit = 50
 press_release_limit = 30
+transcripts_limit = 8    # latest earnings-call transcripts (0 disables)
+
+[content]
+# deep-fetch for the top shortlisted items: comments + article text
+top_n = 30
+max_chars = 1200
 
 [prefilter]
 shortlist_size = 120
