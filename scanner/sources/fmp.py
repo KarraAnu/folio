@@ -40,7 +40,7 @@ def fetch(cfg: dict) -> list[Item]:
             items.append(Item(
                 source="fmp/news",
                 external_id=url,
-                title=f"[{n.get('symbol', '?')}] {n['title']}",
+                title=f"[{n.get('symbol') or '?'}] {n['title']}",
                 body=(n.get("text") or "")[:1500],
                 url=url,
                 engagement=1.0,
@@ -61,7 +61,7 @@ def fetch(cfg: dict) -> list[Item]:
             items.append(Item(
                 source="fmp/press",
                 external_id=ext_id,
-                title=f"[{r.get('symbol', '?')}] {title}",
+                title=f"[{r.get('symbol') or '?'}] {title}",
                 body=(r.get("text") or "")[:1500],
                 url=r.get("url", ""),
                 engagement=1.0,
