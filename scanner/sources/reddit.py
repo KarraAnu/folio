@@ -4,8 +4,9 @@ Preferred path: official OAuth API (app-only client_credentials grant) — full 
 data including scores/comments, 100 req/min. Requires REDDIT_CLIENT_ID and
 REDDIT_CLIENT_SECRET in .env (create a "script" app at reddit.com/prefs/apps).
 
-Fallback: public RSS feeds — no engagement data (recency drives ranking), tight
-rate limit (~1 req / few seconds) handled by pacing + retry on 429.
+Fallback: public RSS feeds — no score/comment counts, but feed position in the
+"hot" listing is used as an engagement proxy. Tight rate limit (~1 req / few
+seconds) handled by pacing + retry on 429.
 """
 import calendar
 import os
@@ -22,6 +23,14 @@ USER_AGENT = "media-stock-scanner:v0.1 (personal research tool)"
 _TAG_RE = re.compile(r"<[^>]+>")
 PACE_SECONDS = 2.5
 
+# recurring sticky/meta threads carry no idea signal; RSS can't see the sticky
+# flag, so filter by title pattern
+_META_THREAD_RE = re.compile(
+    r"rate my portfolio|daily discussion|weekend discussion|what are your moves"
+    r"|megathread|daily general discussion",
+    re.I,
+)
+
 
 def fetch(cfg: dict) -> list[Item]:
     client_id = os.environ.get("REDDIT_CLIENT_ID")
@@ -32,7 +41,7 @@ def fetch(cfg: dict) -> list[Item]:
         except httpx.HTTPError as e:
             print(f"  reddit: OAuth path failed ({e}); falling back to RSS")
     else:
-        print("  reddit: no REDDIT_CLIENT_ID/SECRET in .env — using RSS fallback (no engagement data)")
+        print("  reddit: no REDDIT_CLIENT_ID/SECRET in .env — RSS fallback (hot-rank as engagement proxy)")
     return _fetch_rss(cfg)
 
 
@@ -104,10 +113,11 @@ def _fetch_rss(cfg: dict) -> list[Item]:
                 print(f"  reddit r/{sub}: rate-limited after retries, skipping")
                 continue
             parsed = feedparser.parse(text)
-            for entry in parsed.entries:
+            n_entries = len(parsed.entries)
+            for rank, entry in enumerate(parsed.entries):
                 title = entry.get("title")
                 ext_id = entry.get("id", "")
-                if not title or not ext_id:
+                if not title or not ext_id or _META_THREAD_RE.search(title):
                     continue
                 published = None
                 ts = entry.get("updated_parsed") or entry.get("published_parsed")
@@ -121,7 +131,9 @@ def _fetch_rss(cfg: dict) -> list[Item]:
                     title=title,
                     body=body[:1500],
                     url=entry.get("link", ""),
-                    engagement=1.0,  # RSS exposes no score/comments
+                    # RSS exposes no score/comments, but feed order IS reddit's
+                    # "hot" ranking — use rank as an engagement proxy
+                    engagement=float(n_entries - rank),
                     published_at=published,
                 ))
     return items
