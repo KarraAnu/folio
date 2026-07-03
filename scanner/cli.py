@@ -84,9 +84,9 @@ def scan(dry_run: bool):
         c.setdefault("flags", [])
         c["enrichment"]["scorecard"] = row
         c["enrichment"]["scorecard_facts"] = scorecard_summary(row)
-        for f in row.get("flags", []):
-            if f not in c["flags"]:
-                c["flags"].append(f)
+        # battery flags are high-signal FACTS (positive and negative), not
+        # warnings — keep them separate from the scanner's ⚠️ flags
+        c["enrichment"]["battery_notes"] = row.get("flags", [])
     flagged = {c["ticker"] for c in candidates}
     peers_by_keyword: dict[str, list[str]] = {}
     for c in candidates:
@@ -101,7 +101,7 @@ def scan(dry_run: bool):
     db.finish_run(conn, run_id, len(items), new_count, len(short))
 
     stats = {"item_count": len(items), "new_item_count": new_count, "shortlist_count": len(short)}
-    path = write_report(render(candidates, run_id, recurring, stats))
+    path = write_report(render(candidates, run_id, recurring, stats), run_id)
     print(f"report written: {path}")
 
     from .dashboard import write_dashboard
@@ -121,7 +121,7 @@ def report():
     stats = {k: row[k] for k in ("item_count", "new_item_count", "shortlist_count")}
     candidates = db.candidates_for_run(conn, run_id)
     recurring = db.prior_tickers(conn, run_id)
-    path = write_report(render(candidates, run_id, recurring, stats))
+    path = write_report(render(candidates, run_id, recurring, stats), run_id)
     print(f"report written: {path}")
 
 

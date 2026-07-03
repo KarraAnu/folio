@@ -68,12 +68,18 @@ def render(candidates: list[dict], run_id: int, recurring: set[str],
                 + (f" · {perf}" if perf else "")
             )
             lines.append("")
-        facts = (c.get("enrichment") or {}).get("scorecard_facts")
-        if facts:
-            lines.append("**Numbers** (stock_assist): " + " · ".join(facts))
+        e = c.get("enrichment") or {}
+        if e.get("scorecard_facts"):
+            lines.append("**Numbers** (stock_assist): " + " · ".join(e["scorecard_facts"]))
             lines.append("")
         if c.get("flags"):
             lines.append("⚠️ " + " · ".join(c["flags"]))
+            lines.append("")
+        notes = e.get("battery_notes") or []
+        if notes:
+            shown = notes[:8]
+            more = f" *(+{len(notes) - 8} more in dashboard)*" if len(notes) > 8 else ""
+            lines.append("**Notes** (deterministic checks): " + " · ".join(shown) + more)
             lines.append("")
         if c.get("etf_peers"):
             lines.append("**ETF-mapped peers to consider:** " + ", ".join(c["etf_peers"]))
@@ -87,9 +93,9 @@ def render(candidates: list[dict], run_id: int, recurring: set[str],
     return "\n".join(lines)
 
 
-def write_report(content: str) -> str:
+def write_report(content: str, run_id: int) -> str:
     REPORTS_DIR.mkdir(exist_ok=True)
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    path = REPORTS_DIR / f"{today}.md"
+    path = REPORTS_DIR / f"{today}-run{run_id}.md"
     path.write_text(content)
     return str(path)

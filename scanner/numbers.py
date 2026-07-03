@@ -30,6 +30,10 @@ def load_stock_assist(cfg: dict) -> dict | None:
             sys.path.insert(0, str(path))
         from tools.battery import analyze_stocks
         from tools.discover import expand_theme
+        # yfinance logs "$XXX: possibly delisted" for dead ETFs probed by
+        # expand_theme — noise, not signal (stock_assist handles the misses)
+        import logging
+        logging.getLogger("yfinance").setLevel(logging.CRITICAL)
         _cache = {"analyze_stocks": analyze_stocks, "expand_theme": expand_theme}
         return _cache
     except Exception as e:

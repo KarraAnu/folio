@@ -107,6 +107,7 @@ function renderCands() {
         <div class="thesis">${esc(c.thesis)}</div>
         ${(c.numbers || []).length ? `<div class="thesis"><b>Numbers:</b> ${esc(c.numbers.join(" · "))}</div>` : ""}
         ${c.flags.length ? `<div class="flag">⚠️ ${esc(c.flags.join(" · "))}</div>` : ""}
+        ${(c.battery_notes || []).length ? `<div class="thesis"><b>Checks:</b> ${esc(c.battery_notes.join(" · "))}</div>` : ""}
         ${(c.etf_peers || []).length ? `<div class="thesis"><b>ETF peers:</b> ${esc(c.etf_peers.join(", "))}</div>` : ""}
         <div class="evidence">${c.evidence_urls.map(u =>
           `<a href="${esc(u)}" target="_blank">${esc(u)}</a>`).join("")}</div>
@@ -183,6 +184,7 @@ def build_data(conn) -> dict:
             "flags": json.loads(d["flags"]),
             "meta": " · ".join(meta_parts),
             "numbers": e.get("scorecard_facts", []),
+            "battery_notes": e.get("battery_notes", []),
             "etf_peers": json.loads(d.get("etf_peers") or "[]"),
             "is_new": d["ticker"] not in seen_before,
         })

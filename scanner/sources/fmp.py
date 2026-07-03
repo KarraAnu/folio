@@ -1,9 +1,20 @@
+import re
+
 import httpx
 
 from ..config import fmp_api_key
 from ..db import Item
 
 BASE = "https://financialmodelingprep.com"
+
+# templated aggregator headlines (Zacks etc.) — listicle churn, not idea signal,
+# and their repeated phrasing pollutes the keyword-velocity baseline
+_BOILERPLATE_RE = re.compile(
+    r"here'?s why|is a great (dividend|value|growth|momentum)|zacks (rank|industry)"
+    r"|should you (buy|invest)|reasons? to (buy|hold|sell)|stocks? to (buy|watch)"
+    r"|what you need to know|top \d+ (stocks|picks)|best .* stocks",
+    re.I,
+)
 
 
 def _get(client: httpx.Client, path: str, quiet: bool = False, **params) -> list | dict | None:
@@ -35,7 +46,7 @@ def fetch(cfg: dict) -> list[Item]:
             news = _get(client, "/api/v3/stock_news", limit=cfg["fmp"]["news_limit"])
         for n in news or []:
             url = n.get("url", "")
-            if not n.get("title") or not url:
+            if not n.get("title") or not url or _BOILERPLATE_RE.search(n["title"]):
                 continue
             items.append(Item(
                 source="fmp/news",
