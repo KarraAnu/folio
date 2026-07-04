@@ -49,7 +49,10 @@ CREATE TABLE IF NOT EXISTS candidates (
     flag_price REAL,                   -- price when flagged (outcome tracking)
     flag_date TEXT,
     base_close REAL,                   -- first EOD close on/after flag date
-    ret_2w REAL, ret_1m REAL, ret_3m REAL   -- pct returns, filled once horizon elapses
+    ret_2w REAL, ret_1m REAL, ret_3m REAL,  -- pct returns, filled once horizon elapses
+    vet_verdict TEXT,                  -- supported | mixed | contradicted (tool-using pass)
+    vet_note TEXT,
+    vet_numbers TEXT DEFAULT '[]'
 );
 CREATE TABLE IF NOT EXISTS term_stats (
     run_id INTEGER NOT NULL REFERENCES runs(id),
@@ -111,6 +114,10 @@ def _migrate_add_columns(conn: sqlite3.Connection):
     for col in ("base_close", "ret_2w", "ret_1m", "ret_3m"):
         if col not in cols:
             conn.execute(f"ALTER TABLE candidates ADD COLUMN {col} REAL")
+    for col, default in (("vet_verdict", None), ("vet_note", None), ("vet_numbers", "'[]'")):
+        if col not in cols:
+            conn.execute(f"ALTER TABLE candidates ADD COLUMN {col} TEXT"
+                         + (f" DEFAULT {default}" if default else ""))
     tcols = {r[1] for r in conn.execute("PRAGMA table_info(themes)")}
     if tcols and "etf_peers" not in tcols:
         conn.execute("ALTER TABLE themes ADD COLUMN etf_peers TEXT DEFAULT '[]'")
@@ -185,14 +192,17 @@ def save_results(conn, run_id: int, candidates: list[dict]):
         conn.execute(
             """INSERT INTO candidates
                (run_id, theme_id, ticker, company, role, composite, evidence_urls,
-                enrichment, flags, flag_price, flag_date)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                enrichment, flags, flag_price, flag_date,
+                vet_verdict, vet_note, vet_numbers)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (run_id, theme_ids[name], c["ticker"], c.get("company", ""),
              c.get("role", ""), c.get("composite"),
              json.dumps(c.get("evidence_urls", [])),
              json.dumps(c.get("enrichment", {})),
              json.dumps(c.get("flags", [])),
-             c.get("enrichment", {}).get("price"), now),
+             c.get("enrichment", {}).get("price"), now,
+             c.get("vet_verdict"), c.get("vet_note"),
+             json.dumps(c.get("vet_numbers", []))),
         )
     conn.commit()
 
@@ -213,6 +223,7 @@ def candidates_for_run(conn, run_id: int) -> list[dict]:
         d["enrichment"] = json.loads(d["enrichment"])
         d["flags"] = json.loads(d["flags"])
         d["etf_peers"] = json.loads(d["etf_peers"] or "[]")
+        d["vet_numbers"] = json.loads(d["vet_numbers"] or "[]")
         out.append(d)
     return out
 

@@ -28,4 +28,8 @@ uv run scanner dashboard       # generate + open reports/dashboard.html
 
 Sources, thresholds, and scoring knobs live in `config.toml`.
 
+Candidates pass through a three-layer vetting pipeline (media judgment →
+deterministic numbers via [stock_assist](https://github.com/KarraAnu/stock_assist)
+→ tool-grounded verdicts) — see [VETTING.md](VETTING.md).
+
 > Not investment advice. Output is idea-sourcing from media chatter — verify everything.

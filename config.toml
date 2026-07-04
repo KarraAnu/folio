@@ -34,6 +34,13 @@ transcripts_limit = 8    # latest earnings-call transcripts (0 disables)
 top_n = 30
 max_chars = 1200
 
+[vet]
+# tool-using verification pass: claude -p with stock_assist MCP tools
+# interrogates each candidate's numbers and issues a verdict (see VETTING.md)
+enabled = true
+model = "opus"
+timeout_seconds = 900
+
 [stock_assist]
 # deterministic numbers layer (github.com/KarraAnu/stock_assist, cloned locally)
 enabled = true

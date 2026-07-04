@@ -105,6 +105,9 @@ function renderCands() {
       <td>${c.novelty ?? ""}</td><td>${c.demand ?? ""}</td><td>${c.upside ?? ""}</td>
       <td><details><summary>thesis + evidence</summary>
         <div class="thesis">${esc(c.thesis)}</div>
+        ${c.vet_verdict ? `<div class="${c.vet_verdict === "contradicted" ? "flag" : "thesis"}"><b>Vetting ${
+          {supported: "✅", mixed: "🟡", contradicted: "❌"}[c.vet_verdict]} ${esc(c.vet_verdict.toUpperCase())}:</b> ${esc(c.vet_note || "")}${
+          (c.vet_numbers || []).length ? " — " + esc(c.vet_numbers.join(" · ")) : ""}</div>` : ""}
         ${(c.numbers || []).length ? `<div class="thesis"><b>Numbers:</b> ${esc(c.numbers.join(" · "))}</div>` : ""}
         ${c.flags.length ? `<div class="flag">⚠️ ${esc(c.flags.join(" · "))}</div>` : ""}
         ${(c.battery_notes || []).length ? `<div class="thesis"><b>Checks:</b> ${esc(c.battery_notes.join(" · "))}</div>` : ""}
@@ -185,6 +188,9 @@ def build_data(conn) -> dict:
             "meta": " · ".join(meta_parts),
             "numbers": e.get("scorecard_facts", []),
             "battery_notes": e.get("battery_notes", []),
+            "vet_verdict": d.get("vet_verdict"),
+            "vet_note": d.get("vet_note"),
+            "vet_numbers": json.loads(d.get("vet_numbers") or "[]"),
             "etf_peers": json.loads(d.get("etf_peers") or "[]"),
             "is_new": d["ticker"] not in seen_before,
         })

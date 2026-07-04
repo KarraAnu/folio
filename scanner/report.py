@@ -72,6 +72,13 @@ def render(candidates: list[dict], run_id: int, recurring: set[str],
         if e.get("scorecard_facts"):
             lines.append("**Numbers** (stock_assist): " + " · ".join(e["scorecard_facts"]))
             lines.append("")
+        if c.get("vet_verdict"):
+            badge = {"supported": "✅ SUPPORTED", "mixed": "🟡 MIXED",
+                     "contradicted": "❌ CONTRADICTED"}[c["vet_verdict"]]
+            lines.append(f"**Vetting** ({badge}): {c.get('vet_note', '')}")
+            if c.get("vet_numbers"):
+                lines.append("  — " + " · ".join(c["vet_numbers"]))
+            lines.append("")
         if c.get("flags"):
             lines.append("⚠️ " + " · ".join(c["flags"]))
             lines.append("")

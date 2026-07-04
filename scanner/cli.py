@@ -95,6 +95,11 @@ def scan(dry_run: bool):
             peers_by_keyword[kw] = theme_peers(kw, flagged, cfg)
         c["etf_peers"] = peers_by_keyword.get(kw, [])
 
+    # tool-using verification pass: Claude interrogates the numbers via the
+    # stock_assist MCP server and issues a per-candidate verdict (VETTING.md)
+    from .vet import vet_candidates
+    vet_candidates(candidates, cfg)
+
     recurring = db.prior_tickers(conn, run_id)
     db.save_results(conn, run_id, candidates)
     db.save_term_stats(conn, run_id, counts)
