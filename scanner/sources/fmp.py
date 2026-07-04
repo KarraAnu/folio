@@ -12,7 +12,10 @@ BASE = "https://financialmodelingprep.com"
 _BOILERPLATE_RE = re.compile(
     r"here'?s why|is a great (dividend|value|growth|momentum)|zacks (rank|industry)"
     r"|should you (buy|invest)|reasons? to (buy|hold|sell)|stocks? to (buy|watch)"
-    r"|what you need to know|top \d+ (stocks|picks)|best .* stocks",
+    r"|what you need to know|top \d+ (stocks|picks)|best .* stocks"
+    # securities-lawsuit PR spam (law firms mass-post these for any dip)
+    r"|class action|lead plaintiff|investor alert|shareholder alert|law (firm|offices)"
+    r"|investors? who lost|deadline reminder|securities fraud",
     re.I,
 )
 

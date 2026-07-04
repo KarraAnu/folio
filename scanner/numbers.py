@@ -110,7 +110,8 @@ def scorecard_summary(row: dict) -> list[str]:
     if val.get("pe_forward") is not None:
         s = f"fwd P/E {val['pe_forward']}"
         prem = (val.get("vs_peers") or {}).get("pe_premium_pct")
-        if prem is not None:
+        # premium is meaningless when the peer median P/E is negative/degenerate
+        if prem is not None and -95 <= prem <= 500:
             s += f" ({prem:+.0f}% vs peers)"
         facts.append(s)
     if val.get("implied_fcf_growth_pct") is not None:
