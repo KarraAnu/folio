@@ -28,34 +28,37 @@ VET_TOOLS = [
     "get_financials",
 ]
 
-VET_PROMPT = """You are a skeptical buy-side analyst vetting stock candidates that were
-surfaced from media chatter. For each candidate below you have the theme, the thesis, and
-the media-side conviction score. Your job: verify whether THE NUMBERS actually support the
-thesis, using the stock-eval tools available to you.
+VET_PROMPT = """You are vetting stock candidates surfaced from media chatter, using the
+bull/bear/judge pattern (the stock-eval project's canonical evaluation method): for each
+candidate, first build the strongest BULL case the numbers allow, then the strongest BEAR
+case the numbers allow, then JUDGE which side the evidence favors. Arguing both sides
+before judging is the point — do not skip straight to a verdict.
+
+For each candidate below you have the theme, the thesis, and the media-side conviction
+score. Use the stock-eval tools for every number.
 
 Process (be efficient with tool calls):
 1. Call analyze_stocks ONCE with all tickers (compact=true) to get the full batteries.
-2. Drill down only where the verdict hinges on it: get_estimates for revision momentum /
+2. Drill down only where the judgment hinges on it: get_estimates for revision momentum /
    forward growth, get_rpo for early-stage contract-driven names, reverse_dcf or
    get_historical_valuation when "priced in" is the question, get_ownership when insider
    or short positioning matters.
-3. For each candidate, weigh: does the thesis require growth the price already implies?
-   Is quality/solvency consistent with the story? Are analyst revisions confirming or
-   contradicting the media narrative? Is the market already positioned for this?
-
-Verdict rubric:
-- "supported": the numbers independently corroborate the thesis (reasonable valuation for
-  the implied growth, confirming revisions/backlog, sound quality)
-- "mixed": real signal but a material catch (rich valuation, one weak pillar, positioning
-  crowded) — say exactly what the catch is
-- "contradicted": the numbers undercut the thesis (priced beyond the story, deteriorating
-  fundamentals, distress) — the idea may still be early, but the numbers don't back it today
+3. Bull case: the numbers that genuinely support the thesis (confirming revisions,
+   backlog, valuation room, quality). Bear case: the numbers that undercut it (growth
+   already priced in, weak pillar, distress, crowded positioning). Both must cite values.
+4. Judge: weigh the two cases and issue a verdict:
+   - "supported": the bull case clearly outweighs — numbers independently corroborate
+   - "mixed": both cases are real — name the decisive tension
+   - "contradicted": the bear case wins — the numbers don't back the story today
 
 Every number you cite must come from a tool result — never from memory.
 
 Respond with ONLY a JSON object, no markdown fences, matching:
-{"vettings": [{"ticker": str, "verdict": "supported"|"mixed"|"contradicted",
-"note": str (2-3 sentences, the decisive numbers with values),
+{"vettings": [{"ticker": str,
+"bull": str (1-2 sentences, the strongest numbers-backed case FOR),
+"bear": str (1-2 sentences, the strongest numbers-backed case AGAINST),
+"verdict": "supported"|"mixed"|"contradicted",
+"note": str (the judge's 1-2 sentence synthesis: what decided it),
 "key_numbers": [str, ...] (2-4 short "metric: value" strings)}]}
 
 CANDIDATES:
@@ -146,6 +149,8 @@ def vet_candidates(candidates: list[dict], cfg: dict) -> None:
             continue
         c["vet_verdict"] = v["verdict"]
         c["vet_note"] = v.get("note", "")
+        c["vet_bull"] = v.get("bull", "")
+        c["vet_bear"] = v.get("bear", "")
         c["vet_numbers"] = v.get("key_numbers", [])
         hit += 1
     print(f"  vet: verdicts for {hit}/{len(candidates)} candidates")

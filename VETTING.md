@@ -24,31 +24,40 @@ to cite numbers it fetched from tools.
 │ Output: "Numbers" facts + "Notes" checks per candidate — pure math,       │
 │ zero hallucination surface. Scorecards archive to stock_assist snapshots. │
 └───────────────────────────────────────────────────────────────────────────┘
-┌ 3. VETTING (LLM **with** tools — the verification pass) ──────────────────┐
-│ One claude -p call (Opus by default) is given the candidates' theses and  │
-│ live access to stock_assist's MCP server, restricted to a read-only       │
-│ toolset: analyze_stocks, get_estimates, get_historical_valuation,         │
-│ get_quality_scores, reverse_dcf, get_rpo, get_ownership, get_financials.  │
-│ It interrogates each thesis — is the implied growth already priced in?    │
-│ do analyst revisions confirm the narrative? does quality match the story? │
-│ — and issues a verdict. Every cited number must come from a tool result.  │
-│ Output: per-candidate verdict + note + key numbers.                       │
+┌ 3. VETTING (LLM **with** tools — bull/bear/judge) ────────────────────────┐
+│ stock_assist's canonical evaluation method (see its HANDOFF.md:           │
+│ "Claude ... runs bull/bear/judge" using the objective data the tools      │
+│ return) — run headlessly: one claude -p call (Opus by default) gets the   │
+│ candidates' theses and live access to stock_assist's MCP server,          │
+│ restricted to a read-only toolset (analyze_stocks, get_estimates,         │
+│ get_historical_valuation, get_quality_scores, reverse_dcf, get_rpo,       │
+│ get_ownership, get_financials). Per candidate it must argue the strongest │
+│ numbers-backed BULL case, then the strongest BEAR case, and only then     │
+│ JUDGE. Every cited number must come from a tool result.                   │
+│ Output: bull + bear + judge verdict + synthesis + key numbers.            │
 └───────────────────────────────────────────────────────────────────────────┘
 ```
 
-## Verdict rubric (layer 3)
+The judgment pattern in layer 3 is not this project's invention — it is
+[stock_assist's HANDOFF.md](https://github.com/KarraAnu/stock_assist/blob/main/HANDOFF.md)
+design ("the bull/bear/judge analysis pattern is NOT implemented as code; Claude
+performs it natively ... using the objective data the tools return"). The scanner
+runs that same pattern non-interactively and adds a machine-comparable verdict so
+the backtest can score it.
+
+## Judge verdict rubric (layer 3)
 
 | Verdict | Meaning |
 |---|---|
-| ✅ **supported** | The numbers independently corroborate the thesis: valuation reasonable for the implied growth, confirming revisions/backlog, sound quality. |
-| 🟡 **mixed** | Real signal but a material catch — rich valuation, one weak pillar, crowded positioning. The note names the catch. |
-| ❌ **contradicted** | The numbers undercut the thesis today: priced beyond the story, deteriorating fundamentals, or distress. (The idea may still be early — but buy the numbers, not the narrative.) |
+| ✅ **supported** | The bull case clearly outweighs: valuation reasonable for the implied growth, confirming revisions/backlog, sound quality. |
+| 🟡 **mixed** | Both cases are real — the note names the decisive tension (rich valuation, one weak pillar, crowded positioning). |
+| ❌ **contradicted** | The bear case wins: priced beyond the story, deteriorating fundamentals, or distress. (The idea may still be early — but buy the numbers, not the narrative.) |
 
 ## Where each layer shows up in the report
 
 - **Thesis + Evidence** — layer 1 (media judgment; links are the actual sources)
 - **Numbers** / **Notes (deterministic checks)** — layer 2 (pure math)
-- **Vetting (✅/🟡/❌)** — layer 3 (tool-grounded judgment + the decisive numbers)
+- **Bull / Bear / Judge (✅/🟡/❌)** — layer 3 (tool-grounded, both sides argued)
 - **⚠️ flags** — scanner cautions (microcap, ran-up-N% — may be priced in)
 
 ## Design principles
@@ -59,9 +68,10 @@ to cite numbers it fetched from tools.
    tripwires, no paper trading. Those stay deliberate human/interactive actions
    in stock_assist itself.
 3. **Verdicts are logged, not enforced.** A ❌ doesn't remove a candidate — it's
-   recorded next to the media score so the backtest (`scanner performance`) can
-   eventually answer: do vetted-supported candidates outperform contradicted ones?
-   That evidence, not intuition, decides if verdicts should ever gate the report.
+   recorded next to the media score, and `scanner performance` reports average
+   1-month returns grouped by verdict once horizons elapse. That evidence, not
+   intuition, decides whether verdicts should ever gate the report — and whether
+   the vetting prompt itself needs iteration.
 4. **Degradation over failure.** If the MCP server, a tool, or the vet call fails,
    the scan completes without verdicts and says so — a scan with numbers but no
    vetting beats no scan.

@@ -209,6 +209,15 @@ def performance():
         if vals:
             print(f"1m return, {label}: {sum(vals) / len(vals):+.1f}% (n={len(vals)})")
 
+    # and: do the vet verdicts predict? (bull/bear/judge cohorts)
+    vrows = conn.execute(
+        """SELECT vet_verdict, AVG(ret_1m) AS avg_1m, COUNT(*) AS n
+           FROM candidates WHERE vet_verdict IS NOT NULL AND ret_1m IS NOT NULL
+           GROUP BY vet_verdict ORDER BY avg_1m DESC"""
+    ).fetchall()
+    for r in vrows:
+        print(f"1m return, vetted {r['vet_verdict']}: {r['avg_1m']:+.1f}% (n={r['n']})")
+
 
 @main.command()
 def history():

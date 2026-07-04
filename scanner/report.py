@@ -75,7 +75,11 @@ def render(candidates: list[dict], run_id: int, recurring: set[str],
         if c.get("vet_verdict"):
             badge = {"supported": "✅ SUPPORTED", "mixed": "🟡 MIXED",
                      "contradicted": "❌ CONTRADICTED"}[c["vet_verdict"]]
-            lines.append(f"**Vetting** ({badge}): {c.get('vet_note', '')}")
+            if c.get("vet_bull"):
+                lines.append(f"**Bull:** {c['vet_bull']}  ")
+            if c.get("vet_bear"):
+                lines.append(f"**Bear:** {c['vet_bear']}  ")
+            lines.append(f"**Judge** ({badge}): {c.get('vet_note', '')}")
             if c.get("vet_numbers"):
                 lines.append("  — " + " · ".join(c["vet_numbers"]))
             lines.append("")
