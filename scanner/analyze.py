@@ -158,17 +158,24 @@ def _flatten_ideas(ideas: list[dict]) -> list[dict]:
     return out
 
 
-def analyze(items: list[Item], cfg: dict, prior_themes: list[dict] | None = None) -> list[dict]:
+def analyze(items: list[Item], cfg: dict, prior_themes: list[dict] | None = None,
+            spiking: list[tuple] | None = None) -> list[dict]:
     """Chunked extraction + one merge pass. Degrades gracefully: failed chunks are
     skipped; a failed merge falls back to a local flatten. Returns ranked candidates."""
     chunk_size = cfg["analyze"]["chunk_size"]
     chunks = [items[i:i + chunk_size] for i in range(0, len(items), chunk_size)]
 
+    spike_block = ""
+    if spiking:
+        terms = ", ".join(f"{t} ({r}x baseline)" for t, _, r in spiking[:10])
+        spike_block = (f"\nTERMS SPIKING vs recent scans (statistical early signal — "
+                       f"weigh items mentioning them): {terms}\n")
+
     all_ideas, failed = [], 0
     for n, chunk in enumerate(chunks, 1):
         print(f"  analyze: chunk {n}/{len(chunks)} ({len(chunk)} items) -> claude -p")
         try:
-            result = _call_with_retry(EXTRACT_PROMPT + _format_items(chunk),
+            result = _call_with_retry(EXTRACT_PROMPT + spike_block + _format_items(chunk),
                                       model=cfg["analyze"].get("extract_model", ""))
         except Exception as e:
             failed += 1

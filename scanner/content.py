@@ -5,6 +5,7 @@ this stage only ever adds context.
 """
 import os
 import re
+from concurrent.futures import ThreadPoolExecutor
 from html.parser import HTMLParser
 
 import httpx
@@ -128,22 +129,28 @@ def enrich_content(items: list[Item], cfg: dict):
         if token is None and any(t.source.startswith("reddit/") for t in targets):
             print("  content: reddit comments need REDDIT_CLIENT_ID/SECRET — skipping those")
 
-        enriched = 0
-        for it in targets:
-            extra = ""
+        def fetch_extra(it: Item) -> str:
             if it.source.startswith("reddit/") and token:
                 comments = _fetch_reddit_comments(client, token, it.url)
                 if comments:
-                    extra = "TOP COMMENTS: " + " || ".join(comments)
+                    return "TOP COMMENTS: " + " || ".join(comments)
             elif it.source == "hackernews":
                 comments = _fetch_hn_comments(client, it.external_id)
                 if comments:
-                    extra = "TOP COMMENTS: " + " || ".join(comments)
+                    return "TOP COMMENTS: " + " || ".join(comments)
             elif it.source.startswith(("rss/", "fmp/news")) and it.url:
                 text = _fetch_article(client, it.url, max_chars)
                 # only useful if it adds substance beyond the existing snippet
                 if len(text) > len(it.body) + 100:
-                    extra = "ARTICLE EXCERPT: " + text
+                    return "ARTICLE EXCERPT: " + text
+            return ""
+
+        # httpx.Client is thread-safe; every fetch path fails soft
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            extras = list(pool.map(fetch_extra, targets))
+
+        enriched = 0
+        for it, extra in zip(targets, extras):
             if extra:
                 it.body = (it.body + " | " + extra)[:max_chars] if it.body else extra[:max_chars]
                 enriched += 1

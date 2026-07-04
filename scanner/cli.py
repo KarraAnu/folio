@@ -43,6 +43,7 @@ def scan(dry_run: bool):
     next_run = run_id if run_id is not None else (db.latest_run_id(conn) or 0) + 1
     baseline = db.baseline_term_counts(conn, before_run=next_run)
     counts = term_doc_counts(items)
+    spikes = []
     if baseline:
         spikes = spiking_terms(counts, baseline)
         if spikes:
@@ -67,7 +68,7 @@ def scan(dry_run: bool):
 
     enrich_content(short, cfg)
     prior_themes = db.prior_theme_summaries(conn, before_run=run_id)
-    candidates = analyze(short, cfg, prior_themes)
+    candidates = analyze(short, cfg, prior_themes, spiking=spikes)
     print(f"candidates from analysis: {len(candidates)}")
     candidates = enrich(candidates, cfg)
     print(f"candidates after enrichment: {len(candidates)}")
