@@ -46,6 +46,12 @@ Process (be efficient with tool calls):
 3. Bull case: the numbers that genuinely support the thesis (confirming revisions,
    backlog, valuation room, quality). Bear case: the numbers that undercut it (growth
    already priced in, weak pillar, distress, crowded positioning). Both must cite values.
+   Each candidate carries "scanner_cautions" — deterministic warnings already computed
+   (e.g. a large recent run-up meaning the idea may be priced in, or microcap fragility).
+   You MUST address every caution in the bear case: verify it with a tool (momentum /
+   % off 52wk high / valuation-vs-own-history) and state whether it still holds. A big
+   run-up that the fundamentals have NOT grown into is a genuine "priced in" strike
+   against the thesis — do not wave it away because the story is compelling.
 4. Judge: weigh the two cases and issue a verdict:
    - "supported": the bull case clearly outweighs — numbers independently corroborate
    - "mixed": both cases are real — name the decisive tension
@@ -102,6 +108,9 @@ def vet_candidates(candidates: list[dict], cfg: dict) -> None:
             "theme": c["theme"],
             "thesis": c["thesis"],
             "media_score": c.get("composite"),
+            # scanner-computed cautions (deterministic) the judge must weigh —
+            # e.g. "already ran up 101% in 3mo — idea may be priced in"
+            "scanner_cautions": c.get("flags", []),
         }
         for c in candidates
     ]
