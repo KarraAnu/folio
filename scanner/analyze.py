@@ -102,9 +102,12 @@ def parse_claude_output(stdout: str) -> dict:
     return json.loads(text[start:end + 1])
 
 
-def _run_claude(prompt: str, timeout: int = 600) -> dict:
+def _run_claude(prompt: str, timeout: int = 600, model: str = "") -> dict:
+    cmd = [claude_bin(), "-p", "--output-format", "json"]
+    if model:
+        cmd += ["--model", model]
     proc = subprocess.run(
-        [claude_bin(), "-p", "--output-format", "json"],
+        cmd,
         input=prompt,
         capture_output=True,
         text=True,
@@ -115,12 +118,12 @@ def _run_claude(prompt: str, timeout: int = 600) -> dict:
     return parse_claude_output(proc.stdout)
 
 
-def _call_with_retry(prompt: str) -> dict:
+def _call_with_retry(prompt: str, model: str = "") -> dict:
     try:
-        return _run_claude(prompt)
+        return _run_claude(prompt, model=model)
     except (ValueError, json.JSONDecodeError) as e:
         print(f"  analyze: malformed output ({e}); retrying once")
-        return _run_claude(prompt)
+        return _run_claude(prompt, model=model)
 
 
 def _format_items(items: list[Item]) -> str:
@@ -165,7 +168,8 @@ def analyze(items: list[Item], cfg: dict, prior_themes: list[dict] | None = None
     for n, chunk in enumerate(chunks, 1):
         print(f"  analyze: chunk {n}/{len(chunks)} ({len(chunk)} items) -> claude -p")
         try:
-            result = _call_with_retry(EXTRACT_PROMPT + _format_items(chunk))
+            result = _call_with_retry(EXTRACT_PROMPT + _format_items(chunk),
+                                      model=cfg["analyze"].get("extract_model", ""))
         except Exception as e:
             failed += 1
             print(f"  analyze: chunk {n} failed ({e}); continuing without it")
@@ -195,7 +199,8 @@ def analyze(items: list[Item], cfg: dict, prior_themes: list[dict] | None = None
         merged = _call_with_retry(
             MERGE_PROMPT.format(max_candidates=cfg["analyze"]["max_candidates"])
             + json.dumps(all_ideas, indent=1)
-            + prior_block
+            + prior_block,
+            model=cfg["analyze"].get("merge_model", ""),
         )
         candidates = merged.get("candidates", [])
     except Exception as e:

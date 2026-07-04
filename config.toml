@@ -47,6 +47,8 @@ recency_half_life_hours = 36
 [analyze]
 chunk_size = 40          # shortlisted items per claude -p call
 max_candidates = 15      # final ranked candidates in the report
+extract_model = ""       # claude CLI --model for extraction chunks ("" = CLI default)
+merge_model = "opus"     # the judgment-heavy merge/ranking pass
 
 [enrich]
 microcap_threshold_usd = 300_000_000
