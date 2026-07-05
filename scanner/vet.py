@@ -59,10 +59,15 @@ Process (be efficient with tool calls):
    % off 52wk high / valuation-vs-own-history) and state whether it still holds. A big
    run-up that the fundamentals have NOT grown into is a genuine "priced in" strike
    against the thesis — do not wave it away because the story is compelling.
-4. Judge: weigh the two cases and issue a verdict:
+4. Judge: weigh the two cases and issue a verdict AND a final conviction score:
    - "supported": the bull case clearly outweighs — numbers independently corroborate
    - "mixed": both cases are real — name the decisive tension
    - "contradicted": the bear case wins — the numbers don't back the story today
+   - score: 0-10, YOUR final risk-adjusted conviction after weighing bull vs bear vs the
+     numbers vs the media signal. THIS IS THE RANKING NUMBER — it should reflect
+     opportunity net of risk, not excitement. A compelling story the numbers contradict
+     scores LOW even if the media conviction was high; a boring name the numbers strongly
+     back can score high. Rough anchors: supported ≈ 7-10, mixed ≈ 4-7, contradicted ≈ 0-4.
 
 Every number you cite must come from a tool result — never from memory.
 
@@ -71,6 +76,7 @@ Respond with ONLY a JSON object, no markdown fences, matching:
 "bull": str (1-2 sentences, the strongest numbers-backed case FOR),
 "bear": str (1-2 sentences, the strongest numbers-backed case AGAINST),
 "verdict": "supported"|"mixed"|"contradicted",
+"score": number (0-10, the final ranking conviction),
 "note": str (the judge's 1-2 sentence synthesis: what decided it),
 "key_numbers": [str, ...] (2-4 short "metric: value" strings)}]}
 
@@ -175,5 +181,8 @@ def vet_candidates(candidates: list[dict], cfg: dict) -> None:
         c["vet_bull"] = v.get("bull", "")
         c["vet_bear"] = v.get("bear", "")
         c["vet_numbers"] = v.get("key_numbers", [])
+        score = v.get("score")
+        if isinstance(score, (int, float)):
+            c["vet_score"] = round(max(0.0, min(10.0, float(score))), 1)
         hit += 1
     print(f"  vet: verdicts for {hit}/{len(candidates)} candidates")

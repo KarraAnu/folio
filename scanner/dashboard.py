@@ -79,9 +79,15 @@ TEMPLATE = """<!DOCTYPE html>
   </div>
   <table id="cands">
     <thead><tr>
-      <th data-k="ticker">Ticker</th><th data-k="company">Company</th>
-      <th data-k="theme">Theme</th><th data-k="composite">Score</th>
-      <th data-k="novelty">N</th><th data-k="demand">D</th><th data-k="upside">U</th>
+      <th data-k="ticker" title="Click to open the Yahoo Finance chart">Ticker</th>
+      <th data-k="company">Company</th>
+      <th data-k="theme">Theme</th>
+      <th data-k="rank" title="Judge's final risk-adjusted conviction, 0-10 — after vetting the numbers. This is the ranking.">Judge&nbsp;score</th>
+      <th data-k="verdict" title="Bull/bear/judge verdict">Verdict</th>
+      <th data-k="composite" title="Initial media-conviction score from the discovery pass, 0-10">Media&nbsp;score</th>
+      <th data-k="novelty" title="Media pass: how early / underappreciated (1-10)">Novelty</th>
+      <th data-k="demand" title="Media pass: strength of demand evidence (1-10)">Demand</th>
+      <th data-k="upside" title="Media pass: potential magnitude (1-10)">Upside</th>
       <th>Details</th>
     </tr></thead>
     <tbody></tbody>
@@ -101,7 +107,16 @@ TEMPLATE = """<!DOCTYPE html>
 <script>
 const BAKED = __DATA__;              // null in the app (fetch live), data in static export
 const APP = !!window.pywebview || BAKED === null;
-let DATA = null, sortKey = "composite", sortDir = -1;
+let DATA = null, sortKey = "rank", sortDir = -1;
+const VERDICT_BADGE = {supported: "✅", mixed: "🟡", contradicted: "❌"};
+const VERDICT_RANK = {supported: 3, mixed: 2, contradicted: 1};
+// judge score if the vet pass ran, else the media score — the effective ranking
+function rankScore(c) { return c.vet_score != null ? c.vet_score : (c.composite ?? 0); }
+function sortVal(c, k) {
+  if (k === "rank") return rankScore(c);
+  if (k === "verdict") return VERDICT_RANK[c.vet_verdict] ?? 0;
+  return c[k];
+}
 
 function esc(s) { const d = document.createElement("span"); d.textContent = s ?? ""; return d.innerHTML; }
 function yahoo(t) { return "https://finance.yahoo.com/quote/" + encodeURIComponent(t); }
@@ -139,7 +154,8 @@ function renderCands() {
   let rows = DATA.candidates.filter(c => c.run_id === run);
   if (q) rows = rows.filter(c =>
     (c.ticker + " " + c.company + " " + c.theme + " " + c.thesis).toLowerCase().includes(q));
-  rows.sort((a,b) => (a[sortKey] > b[sortKey] ? 1 : -1) * sortDir);
+  rows.sort((a,b) => { const x = sortVal(a,sortKey), y = sortVal(b,sortKey);
+    return (x > y ? 1 : x < y ? -1 : 0) * sortDir; });
   document.querySelector("#cands tbody").innerHTML = rows.map(c => `
     <tr>
       <td>${tickerLink(c.ticker)}
@@ -147,7 +163,9 @@ function renderCands() {
           : c.is_new ? ' <span class="new">new</span>' : ''}</td>
       <td>${esc(c.company)}<br><span class="thesis">${esc(c.meta)}</span></td>
       <td>${esc(c.theme)}</td>
-      <td class="score">${c.composite ?? "?"}</td>
+      <td class="score">${c.vet_score != null ? c.vet_score : "—"}</td>
+      <td>${c.vet_verdict ? (VERDICT_BADGE[c.vet_verdict] + " " + c.vet_verdict) : "—"}</td>
+      <td>${c.composite ?? "?"}</td>
       <td>${c.novelty ?? ""}</td><td>${c.demand ?? ""}</td><td>${c.upside ?? ""}</td>
       <td><details><summary>thesis + evidence</summary>
         <div class="thesis">${esc(c.thesis)}</div>
@@ -273,6 +291,7 @@ def build_data(conn) -> dict:
             "numbers": e.get("scorecard_facts", []),
             "battery_notes": e.get("battery_notes", []),
             "vet_verdict": d.get("vet_verdict"),
+            "vet_score": d.get("vet_score"),
             "vet_note": d.get("vet_note"),
             "vet_bull": d.get("vet_bull"),
             "vet_bear": d.get("vet_bear"),

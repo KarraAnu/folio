@@ -16,6 +16,14 @@ def _fmt_mcap(mcap) -> str:
 def render(candidates: list[dict], run_id: int, recurring: set[str],
            stats: dict) -> str:
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+    # rank by the JUDGE's final conviction (falls back to the media score when the
+    # vet pass didn't run for a candidate)
+    def rank(c):
+        return c["vet_score"] if c.get("vet_score") is not None else c.get("composite", 0)
+    candidates = sorted(candidates, key=rank, reverse=True)
+
+    _badge = {"supported": "✅", "mixed": "🟡", "contradicted": "❌"}
     lines = [
         f"# Media Scan — Candidate Stocks — {today}",
         "",
@@ -24,9 +32,11 @@ def render(candidates: list[dict], run_id: int, recurring: set[str],
         f"{len(candidates)} candidates.",
         "",
         "> Not investment advice. Ideas surfaced from media chatter; verify everything.",
+        "> Ranked by the **judge score** (final conviction after vetting the numbers), "
+        "not the media score.",
         "",
-        "| # | Ticker | Company | Theme | Score | Status |",
-        "|---|--------|---------|-------|-------|--------|",
+        "| # | Ticker | Company | Theme | Judge score | Verdict | Media score | Theme status |",
+        "|---|--------|---------|-------|:-----------:|:-------:|:-----------:|--------------|",
     ]
     for i, c in enumerate(candidates, 1):
         status = c.get("theme_status", "new")
@@ -34,9 +44,12 @@ def render(candidates: list[dict], run_id: int, recurring: set[str],
             status = "**new**"
         if c["ticker"] in recurring:
             status += " · ticker seen before"
+        verdict = c.get("vet_verdict")
+        verdict_cell = f"{_badge.get(verdict, '')} {verdict}" if verdict else "—"
+        judge = c["vet_score"] if c.get("vet_score") is not None else "—"
         lines.append(
             f"| {i} | {c['ticker']} | {c.get('company', '')} | {c['theme']} "
-            f"| {c.get('composite', '?')} | {status} |"
+            f"| {judge} | {verdict_cell} | {c.get('composite', '?')} | {status} |"
         )
     lines.append("")
 

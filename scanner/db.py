@@ -51,6 +51,7 @@ CREATE TABLE IF NOT EXISTS candidates (
     base_close REAL,                   -- first EOD close on/after flag date
     ret_2w REAL, ret_1m REAL, ret_3m REAL,  -- pct returns, filled once horizon elapses
     vet_verdict TEXT,                  -- supported | mixed | contradicted (bull/bear/judge)
+    vet_score REAL,                    -- judge's final conviction 0-10 (THE ranking number)
     vet_note TEXT,                     -- the judge's synthesis
     vet_bull TEXT,                     -- strongest numbers-backed case for
     vet_bear TEXT,                     -- strongest numbers-backed case against
@@ -113,7 +114,7 @@ def _migrate_v1_candidates(conn: sqlite3.Connection):
 
 def _migrate_add_columns(conn: sqlite3.Connection):
     cols = {r[1] for r in conn.execute("PRAGMA table_info(candidates)")}
-    for col in ("base_close", "ret_2w", "ret_1m", "ret_3m"):
+    for col in ("base_close", "ret_2w", "ret_1m", "ret_3m", "vet_score"):
         if col not in cols:
             conn.execute(f"ALTER TABLE candidates ADD COLUMN {col} REAL")
     for col, default in (("vet_verdict", None), ("vet_note", None),
@@ -197,15 +198,15 @@ def save_results(conn, run_id: int, candidates: list[dict]):
             """INSERT INTO candidates
                (run_id, theme_id, ticker, company, role, composite, evidence_urls,
                 enrichment, flags, flag_price, flag_date,
-                vet_verdict, vet_note, vet_bull, vet_bear, vet_numbers)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                vet_verdict, vet_score, vet_note, vet_bull, vet_bear, vet_numbers)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (run_id, theme_ids[name], c["ticker"], c.get("company", ""),
              c.get("role", ""), c.get("composite"),
              json.dumps(c.get("evidence_urls", [])),
              json.dumps(c.get("enrichment", {})),
              json.dumps(c.get("flags", [])),
              c.get("enrichment", {}).get("price"), now,
-             c.get("vet_verdict"), c.get("vet_note"),
+             c.get("vet_verdict"), c.get("vet_score"), c.get("vet_note"),
              c.get("vet_bull"), c.get("vet_bear"),
              json.dumps(c.get("vet_numbers", []))),
         )
