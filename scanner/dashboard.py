@@ -69,7 +69,10 @@ TEMPLATE = """<!DOCTYPE html>
     <span class="sub" id="runinfo"></span>
   </div>
   <div id="log"></div>
-  <div class="tabs"><div class="tab active" data-tab="candidates">Candidates</div></div>
+  <div class="tabs">
+    <div class="tab active" data-tab="candidates">Candidates</div>
+    <div class="tab" data-tab="holdings">Holdings</div>
+  </div>
 </header>
 
 <div id="tab-candidates">
@@ -102,6 +105,29 @@ TEMPLATE = """<!DOCTYPE html>
   <table id="runs"><thead><tr>
     <th>Run</th><th>Date (UTC)</th><th>Items</th><th>New</th><th>Shortlist</th><th>Candidates</th>
   </tr></thead><tbody></tbody></table>
+</div>
+
+<div id="tab-holdings" style="display:none">
+  <div class="barrow" style="margin:16px 0 6px">
+    <button id="evalbtn" onclick="evaluateHoldings()">Evaluate holdings</button>
+    <span class="sub" id="bookinfo"></span>
+  </div>
+  <table id="holdings">
+    <thead><tr>
+      <th>Ticker</th><th>Qty</th><th>Cost basis $</th><th>Call</th>
+      <th>Score</th><th>Details</th><th></th>
+    </tr></thead>
+    <tbody></tbody>
+  </table>
+  <div class="barrow" style="margin-top:12px">
+    <input id="ht" placeholder="ticker" size="6">
+    <input id="hq" placeholder="qty" size="8">
+    <input id="hc" placeholder="cost basis" size="10">
+    <button class="ghost" onclick="addHolding()">Add / update</button>
+    <span class="sub">or paste rows (TICKER qty cost) →</span>
+    <input id="hpaste" placeholder="BWXT 0.84 159.99" size="24">
+    <button class="ghost" onclick="importHoldings()">Import</button>
+  </div>
 </div>
 
 <script>
@@ -231,6 +257,93 @@ function scanDone(ok) {                 // called from Python when the thread fi
 async function refresh() {
   if (window.pywebview) render(await pywebview.api.get_data());
   else if (BAKED) render(BAKED);
+}
+
+// ---- tabs ----
+function renderTab(name) {
+  document.querySelectorAll(".tab").forEach(t =>
+    t.classList.toggle("active", t.dataset.tab === name));
+  document.getElementById("tab-candidates").style.display = name === "candidates" ? "" : "none";
+  document.getElementById("tab-holdings").style.display = name === "holdings" ? "" : "none";
+  if (name === "holdings") loadHoldings();
+}
+document.querySelectorAll(".tab").forEach(t =>
+  t.addEventListener("click", () => renderTab(t.dataset.tab)));
+
+// ---- holdings (app only) ----
+const ACTION = {hold: ["= HOLD", "var(--dim)"], add: ["+ ADD", "var(--green)"],
+                trim: ["− TRIM", "var(--amber)"]};
+let HOLD = {holdings: [], evals: {}};
+
+async function loadHoldings() {
+  if (!window.pywebview) {
+    document.querySelector("#holdings tbody").innerHTML =
+      '<tr><td colspan="7" class="thesis">Holdings live in the desktop app (uv run scanner app).</td></tr>';
+    return;
+  }
+  HOLD = await pywebview.api.get_holdings();
+  renderHoldings();
+}
+
+function renderHoldings() {
+  const rows = HOLD.holdings.filter(h => h.ticker !== "CASH");
+  const cash = (HOLD.holdings.find(h => h.ticker === "CASH") || {}).qty || 0;
+  const cost = rows.reduce((s, h) => s + (h.cost_basis || 0), 0);
+  document.getElementById("bookinfo").textContent =
+    `${rows.length} positions · cost $${cost.toLocaleString()} · cash $${cash.toLocaleString()}`;
+  document.querySelector("#holdings tbody").innerHTML = rows.map(h => {
+    const e = HOLD.evals[h.ticker];
+    const badge = e && ACTION[e.action]
+      ? `<b style="color:${ACTION[e.action][1]}">${ACTION[e.action][0]}</b>` : "—";
+    return `<tr>
+      <td>${tickerLink(h.ticker)}</td>
+      <td>${h.qty}</td><td>${h.cost_basis ?? ""}</td>
+      <td>${badge}</td>
+      <td class="score">${e && e.score != null ? e.score : ""}</td>
+      <td>${e ? `<details><summary>bull / bear / call</summary>
+        <div class="thesis"><b>Bull:</b> ${esc(e.bull)}</div>
+        <div class="thesis"><b>Bear:</b> ${esc(e.bear)}</div>
+        <div class="thesis"><b>Call:</b> ${esc(e.note)}${
+          (e.numbers||[]).length ? " — " + esc(e.numbers.join(" · ")) : ""}</div>
+        ${(e.catalysts||[]).length ? `<div class="thesis"><b>Recent catalysts:</b> ${
+          e.catalysts.map(esc).join(" · ")}</div>` : ""}
+        <div class="sub">evaluated ${esc((e.evaluated_at||"").slice(0,16).replace("T"," "))}</div>
+      </details>` : '<span class="thesis">not evaluated</span>'}</td>
+      <td><a href="#" onclick="delHolding('${esc(h.ticker)}');return false" class="sub">remove</a></td>
+    </tr>`;
+  }).join("");
+}
+
+async function addHolding() {
+  const t = document.getElementById("ht").value.trim();
+  const q = document.getElementById("hq").value.trim();
+  const c = document.getElementById("hc").value.trim();
+  if (!t || !q) return;
+  await pywebview.api.save_holding(t, q, c);
+  document.getElementById("ht").value = document.getElementById("hq").value =
+    document.getElementById("hc").value = "";
+  loadHoldings();
+}
+async function delHolding(t) { await pywebview.api.delete_holding(t); loadHoldings(); }
+async function importHoldings() {
+  const box = document.getElementById("hpaste");
+  if (!box.value.trim()) return;
+  await pywebview.api.import_holdings(box.value);
+  box.value = ""; loadHoldings();
+}
+
+const evalbtn = document.getElementById("evalbtn");
+async function evaluateHoldings() {
+  if (!window.pywebview) { alert("Evaluate works in the desktop app."); return; }
+  evalbtn.disabled = true; evalbtn.textContent = "Evaluating…";
+  logEl.textContent = ""; logEl.style.display = "block";
+  try { await pywebview.api.evaluate_holdings(); }
+  catch (e) { appendLog("error: " + e); evalbtn.disabled = false; evalbtn.textContent = "Evaluate holdings"; }
+}
+function holdingsDone(ok) {
+  evalbtn.disabled = false; evalbtn.textContent = "Evaluate holdings";
+  appendLog(ok ? "— evaluation complete —" : "— evaluation failed —");
+  loadHoldings();
 }
 
 function boot() {

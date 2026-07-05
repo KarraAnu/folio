@@ -63,6 +63,22 @@ CREATE TABLE IF NOT EXISTS term_stats (
     doc_count INTEGER NOT NULL,
     PRIMARY KEY (run_id, term)
 );
+CREATE TABLE IF NOT EXISTS holdings (
+    ticker TEXT PRIMARY KEY,
+    qty REAL NOT NULL,             -- shares; for CASH this is a dollar amount
+    cost_basis REAL,              -- total $ paid (null/0 for CASH)
+    updated_at TEXT
+);
+CREATE TABLE IF NOT EXISTS holding_evals (
+    id INTEGER PRIMARY KEY,
+    ticker TEXT NOT NULL,
+    evaluated_at TEXT NOT NULL,
+    action TEXT,                  -- hold | add | trim
+    score REAL,                   -- conviction 0-10
+    bull TEXT, bear TEXT, note TEXT,
+    numbers TEXT DEFAULT '[]',
+    catalysts TEXT DEFAULT '[]'
+);
 """
 
 
@@ -280,3 +296,54 @@ def baseline_term_counts(conn, before_run: int, window: int = 5) -> dict[str, fl
 def latest_run_id(conn) -> int | None:
     row = conn.execute("SELECT MAX(id) AS id FROM runs WHERE finished_at IS NOT NULL").fetchone()
     return row["id"]
+
+
+# --- holdings (Phase 2) ---
+
+def set_holding(conn, ticker: str, qty: float, cost_basis: float | None):
+    conn.execute(
+        "INSERT INTO holdings (ticker, qty, cost_basis, updated_at) VALUES (?,?,?,?) "
+        "ON CONFLICT(ticker) DO UPDATE SET qty=excluded.qty, cost_basis=excluded.cost_basis, "
+        "updated_at=excluded.updated_at",
+        (ticker.upper().strip(), qty, cost_basis,
+         datetime.now(timezone.utc).isoformat()),
+    )
+    conn.commit()
+
+
+def delete_holding(conn, ticker: str):
+    conn.execute("DELETE FROM holdings WHERE ticker=?", (ticker.upper().strip(),))
+    conn.commit()
+
+
+def get_holdings(conn) -> list[dict]:
+    rows = conn.execute("SELECT * FROM holdings ORDER BY ticker").fetchall()
+    return [dict(r) for r in rows]
+
+
+def save_holding_eval(conn, e: dict):
+    conn.execute(
+        """INSERT INTO holding_evals
+           (ticker, evaluated_at, action, score, bull, bear, note, numbers, catalysts)
+           VALUES (?,?,?,?,?,?,?,?,?)""",
+        (e["ticker"], datetime.now(timezone.utc).isoformat(), e.get("action"),
+         e.get("score"), e.get("bull"), e.get("bear"), e.get("note"),
+         json.dumps(e.get("numbers", [])), json.dumps(e.get("catalysts", []))),
+    )
+    conn.commit()
+
+
+def latest_holding_evals(conn) -> dict[str, dict]:
+    """Most recent eval per ticker."""
+    rows = conn.execute(
+        """SELECT h.* FROM holding_evals h
+           JOIN (SELECT ticker, MAX(id) AS mid FROM holding_evals GROUP BY ticker) x
+             ON h.id = x.mid"""
+    ).fetchall()
+    out = {}
+    for r in rows:
+        d = dict(r)
+        d["numbers"] = json.loads(d["numbers"] or "[]")
+        d["catalysts"] = json.loads(d["catalysts"] or "[]")
+        out[d["ticker"]] = d
+    return out

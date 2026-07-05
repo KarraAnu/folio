@@ -37,6 +37,65 @@ class Api:
         webbrowser.open(url)
         return True
 
+    # --- holdings (Phase 2) ---
+    def get_holdings(self):
+        conn = db.connect()
+        try:
+            return {"holdings": db.get_holdings(conn),
+                    "evals": db.latest_holding_evals(conn)}
+        finally:
+            conn.close()
+
+    def save_holding(self, ticker, qty, cost):
+        conn = db.connect()
+        try:
+            db.set_holding(conn, ticker, float(qty),
+                           float(cost) if cost not in (None, "") else None)
+        finally:
+            conn.close()
+        return True
+
+    def delete_holding(self, ticker):
+        conn = db.connect()
+        try:
+            db.delete_holding(conn, ticker)
+        finally:
+            conn.close()
+        return True
+
+    def import_holdings(self, text):
+        from .holdings import parse_import
+        conn = db.connect()
+        try:
+            rows = parse_import(text)
+            for t, qty, cost in rows:
+                db.set_holding(conn, t, qty, cost)
+        finally:
+            conn.close()
+        return {"imported": len(rows)}
+
+    def evaluate_holdings(self):
+        if self._running:
+            return {"started": False, "reason": "busy"}
+        self._running = True
+        threading.Thread(target=self._holdings_worker, daemon=True).start()
+        return {"started": True}
+
+    def _holdings_worker(self):
+        from .holdings import evaluate_holdings
+        ok = True
+        conn = db.connect()
+        try:
+            evaluate_holdings(conn, load_config(), progress=self._push)
+        except Exception as e:  # noqa: BLE001
+            self._push(f"holdings error: {e}")
+            ok = False
+        finally:
+            conn.close()
+            self._running = False
+            if self._window:
+                self._window.evaluate_js(f"holdingsDone({json.dumps(ok)})")
+
     # --- actions ---
     def run_scan(self):
         if self._running:

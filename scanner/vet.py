@@ -134,37 +134,10 @@ def vet_candidates(candidates: list[dict], cfg: dict) -> None:
         }
         for c in candidates
     ]
-    allowed = ",".join(f"mcp__stock-eval__{t}" for t in VET_TOOLS)
-
-    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
-        json.dump(_mcp_config(sa_path), f)
-        mcp_path = f.name
-    try:
-        cmd = [
-            claude_bin(), "-p",
-            "--output-format", "json",
-            "--mcp-config", mcp_path,
-            "--strict-mcp-config",          # don't pull in unrelated user MCP servers
-            "--allowedTools", allowed,
-        ]
-        if vcfg.get("model"):
-            cmd += ["--model", vcfg["model"]]
-        print(f"  vet: {len(brief)} candidates -> claude -p + stock-eval tools "
-              f"(model={vcfg.get('model') or 'default'})")
-        proc = subprocess.run(
-            cmd,
-            input=VET_PROMPT + json.dumps(brief, indent=1),
-            capture_output=True, text=True,
-            timeout=vcfg.get("timeout_seconds", 900),
-        )
-        if proc.returncode != 0:
-            raise RuntimeError(f"claude -p exit {proc.returncode}: {proc.stderr[:300]}")
-        result = parse_claude_output(proc.stdout)
-    except Exception as e:
-        print(f"  vet: failed ({e}) — continuing without verdicts")
+    result = _run_vet(VET_PROMPT, brief, VET_TOOLS, cfg, sa_path,
+                      label=f"{len(brief)} candidates")
+    if result is None:
         return
-    finally:
-        os.unlink(mcp_path)
 
     by_ticker = {}
     for v in result.get("vettings", []):
@@ -186,3 +159,111 @@ def vet_candidates(candidates: list[dict], cfg: dict) -> None:
             c["vet_score"] = round(max(0.0, min(10.0, float(score))), 1)
         hit += 1
     print(f"  vet: verdicts for {hit}/{len(candidates)} candidates")
+
+
+def _run_vet(prompt: str, brief: list[dict], tools: list[str], cfg: dict,
+             sa_path, label: str, progress=print) -> dict | None:
+    """Launch one claude -p vetting call with the stock-eval MCP server. None on failure."""
+    vcfg = cfg.get("vet", {})
+    allowed = ",".join(f"mcp__stock-eval__{t}" for t in tools)
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+        json.dump(_mcp_config(sa_path), f)
+        mcp_path = f.name
+    try:
+        cmd = [claude_bin(), "-p", "--output-format", "json",
+               "--mcp-config", mcp_path, "--strict-mcp-config",
+               "--allowedTools", allowed]
+        if vcfg.get("model"):
+            cmd += ["--model", vcfg["model"]]
+        progress(f"  vet: {label} -> claude -p + stock-eval tools "
+                 f"(model={vcfg.get('model') or 'default'})")
+        proc = subprocess.run(cmd, input=prompt + json.dumps(brief, indent=1),
+                              capture_output=True, text=True,
+                              timeout=vcfg.get("timeout_seconds", 900))
+        if proc.returncode != 0:
+            raise RuntimeError(f"claude -p exit {proc.returncode}: {proc.stderr[:300]}")
+        return parse_claude_output(proc.stdout)
+    except Exception as e:
+        progress(f"  vet: failed ({e})")
+        return None
+    finally:
+        os.unlink(mcp_path)
+
+
+# --- holdings evaluation (Phase 2) ---
+
+# read-only analysis tools + per-ticker news (holdings judge weighs current events)
+HOLDINGS_TOOLS = VET_TOOLS + ["get_recent_news", "get_market_data", "get_indicators"]
+
+HOLDINGS_PROMPT = """You are advising on positions the user ALREADY OWNS, using the
+bull/bear/judge pattern. For each holding you get the ticker, share quantity, cost basis,
+and a "recent_catalysts" list (fresh headlines pulled just now). Book context (concentration,
+distress, earnings soon) and available cash are given once at the top.
+
+For each holding: build the strongest numbers-backed BULL case (keep / add), then the
+strongest BEAR case (trim / exit), weighing BOTH the current fundamentals (via the tools)
+AND the fresh recent_catalysts — a holding is judged against what is happening NOW, not just
+its balance sheet. Then decide an ACTION for a holder (not a new buyer):
+- "hold": thesis intact, no compelling reason to change size
+- "add": numbers + catalysts justify increasing the position (cash is available; only
+  recommend add when conviction is genuinely high)
+- "trim": the thesis or numbers have deteriorated, or a recent catalyst is a real negative
+  — reduce/exit even at a loss vs cost basis if the forward case is broken
+
+Judge on the FORWARD case, not the paper gain/loss — being up doesn't mean add, being down
+doesn't mean trim. Every number you cite must come from a tool result.
+
+Respond with ONLY a JSON object, no markdown fences, matching:
+{"evals": [{"ticker": str,
+"action": "hold"|"add"|"trim",
+"score": number (0-10, conviction to KEEP/increase — low = lean trim, high = lean add),
+"bull": str (1-2 sentences, case to keep/add),
+"bear": str (1-2 sentences, case to trim/exit),
+"note": str (the decision synthesis: what decided hold vs add vs trim),
+"key_numbers": [str, ...] (2-4 short "metric: value" strings)}]}
+
+BOOK CONTEXT:
+"""
+
+
+def vet_holdings(briefs: list[dict], cash: float, book: dict, cfg: dict,
+                 progress=print) -> list[dict]:
+    """Position-aware bull/bear/judge → hold/add/trim per holding. [] on failure."""
+    vcfg = cfg.get("vet", {})
+    if not vcfg.get("enabled", False) or not briefs:
+        return []
+    sa_path = Path(cfg.get("stock_assist", {}).get("path", "~/stock_assist")).expanduser()
+    if not (sa_path / "server.py").exists():
+        progress("  holdings: stock_assist server.py not found — cannot evaluate")
+        return []
+
+    header = {"cash_available_usd": round(cash, 2),
+              "book": {k: book.get(k) for k in
+                       ("concentration", "sector_weights", "distress_census",
+                        "earnings_within_14d") if k in book}}
+    prompt = HOLDINGS_PROMPT + json.dumps(header, indent=1) + "\n\nHOLDINGS:\n"
+    result = _run_vet(prompt, briefs, HOLDINGS_TOOLS, cfg, sa_path,
+                      label=f"{len(briefs)} holdings", progress=progress)
+    if result is None:
+        return []
+
+    by_ticker = {b["ticker"]: b for b in briefs}
+    out = []
+    for e in result.get("evals", []):
+        t = str(e.get("ticker", "")).upper()
+        if t not in by_ticker or e.get("action") not in ("hold", "add", "trim"):
+            continue
+        score = e.get("score")
+        out.append({
+            "ticker": t,
+            "action": e["action"],
+            "score": round(max(0.0, min(10.0, float(score))), 1)
+                     if isinstance(score, (int, float)) else None,
+            "bull": e.get("bull", ""),
+            "bear": e.get("bear", ""),
+            "note": e.get("note", ""),
+            "numbers": e.get("key_numbers", []),
+            "catalysts": by_ticker[t].get("recent_catalysts", []),
+        })
+    progress(f"  holdings: {len(out)}/{len(briefs)} evaluated")
+    return out

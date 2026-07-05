@@ -1,0 +1,73 @@
+import scanner.holdings as holdings
+import scanner.vet as vet
+from scanner.holdings import parse_import, seed_holdings
+
+
+def test_paste_parser():
+    rows = parse_import("BWXT 0.8411 159.99\nCEG,1.951,519.96\njunk\nMSFT 1.735")
+    assert rows == [("BWXT", 0.8411, 159.99), ("CEG", 1.951, 519.96), ("MSFT", 1.735, None)]
+
+
+def test_seed_and_storage_roundtrip(tmp_path, monkeypatch):
+    import scanner.db as sdb
+    monkeypatch.setattr(sdb, "DB_PATH", tmp_path / "t.db")
+    conn = sdb.connect()
+    n = seed_holdings(conn)
+    assert n == 20
+    got = {h["ticker"]: h for h in sdb.get_holdings(conn)}
+    assert got["IBM"]["qty"] == 2.62 and got["IBM"]["cost_basis"] == 680.0
+    assert got["CASH"]["qty"] == 5486.67
+    # update in place
+    sdb.set_holding(conn, "IBM", 3.0, 700.0)
+    assert {h["ticker"]: h["qty"] for h in sdb.get_holdings(conn)}["IBM"] == 3.0
+    sdb.delete_holding(conn, "IBM")
+    assert "IBM" not in {h["ticker"] for h in sdb.get_holdings(conn)}
+
+
+def test_holding_eval_persist(tmp_path, monkeypatch):
+    import scanner.db as sdb
+    monkeypatch.setattr(sdb, "DB_PATH", tmp_path / "t.db")
+    conn = sdb.connect()
+    sdb.save_holding_eval(conn, {"ticker": "MSFT", "action": "add", "score": 8.0,
+                                 "bull": "b", "bear": "r", "note": "n",
+                                 "numbers": ["x: 1"], "catalysts": ["news"]})
+    latest = sdb.latest_holding_evals(conn)
+    assert latest["MSFT"]["action"] == "add"
+    assert latest["MSFT"]["numbers"] == ["x: 1"]
+    assert latest["MSFT"]["catalysts"] == ["news"]
+
+
+def test_vet_holdings_maps_actions(monkeypatch):
+    # patch the shared launcher to return a canned judge response
+    monkeypatch.setattr(vet, "_run_vet", lambda *a, **k: {"evals": [
+        {"ticker": "MSFT", "action": "add", "score": 8, "bull": "b", "bear": "r",
+         "note": "n", "key_numbers": ["fwd P/E: 30"]},
+        {"ticker": "CEG", "action": "trim", "score": 3, "bull": "b", "bear": "r", "note": "n"},
+        {"ticker": "BAD", "action": "nonsense", "score": 5},           # dropped: bad action
+    ]})
+    briefs = [{"ticker": "MSFT", "recent_catalysts": ["hi"]},
+              {"ticker": "CEG", "recent_catalysts": []},
+              {"ticker": "BAD", "recent_catalysts": []}]
+    cfg = {"vet": {"enabled": True}, "stock_assist": {"path": "~/stock_assist"}}
+    # server.py exists in the real clone; guard for CI where it may not
+    out = vet.vet_holdings(briefs, 1000.0, {}, cfg, progress=lambda *_: None)
+    by = {e["ticker"]: e for e in out}
+    assert by["MSFT"]["action"] == "add" and by["MSFT"]["score"] == 8.0
+    assert by["MSFT"]["catalysts"] == ["hi"]        # catalysts carried from brief
+    assert by["CEG"]["action"] == "trim"
+    assert "BAD" not in by
+
+
+def test_vet_holdings_disabled_returns_empty():
+    assert vet.vet_holdings([{"ticker": "X"}], 0, {}, {"vet": {"enabled": False}}) == []
+
+
+def test_evaluate_degrades_without_stock_assist(tmp_path, monkeypatch, capsys):
+    import scanner.db as sdb
+    monkeypatch.setattr(sdb, "DB_PATH", tmp_path / "t.db")
+    conn = sdb.connect()
+    seed_holdings(conn)
+    cfg = {"vet": {"enabled": True}, "stock_assist": {"enabled": True, "path": "/nonexistent"}}
+    monkeypatch.setattr(holdings, "load_stock_assist", lambda c: None)
+    n = holdings.evaluate_holdings(conn, cfg, progress=lambda *_: None)
+    assert n == 0  # no server -> vet_holdings returns [], nothing persisted

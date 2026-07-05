@@ -139,6 +139,41 @@ def performance():
         print(f"1m return, vetted {r['vet_verdict']}: {r['avg_1m']:+.1f}% (n={r['n']})")
 
 
+@main.command(name="holdings-seed")
+def holdings_seed():
+    """Seed the holdings table with the positions from the brokerage snapshot."""
+    from .holdings import seed_holdings
+    n = seed_holdings(db.connect())
+    print(f"seeded {n} positions (incl. CASH)")
+
+
+@main.command()
+def holdings():
+    """List holdings + their latest hold/add/trim evaluations."""
+    conn = db.connect()
+    rows = db.get_holdings(conn)
+    if not rows:
+        print("no holdings — run `scanner holdings-seed` or add them in the app")
+        return
+    evals = db.latest_holding_evals(conn)
+    _badge = {"hold": "= HOLD", "add": "+ ADD", "trim": "- TRIM"}
+    for h in rows:
+        if h["ticker"] == "CASH":
+            print(f"CASH   ${h['qty']:,.2f}")
+            continue
+        e = evals.get(h["ticker"])
+        tail = (f"  {_badge.get(e['action'], '?')} ({e['score']}) {e['note'][:70]}"
+                if e else "  (not evaluated)")
+        print(f"{h['ticker']:<6} qty {h['qty']:<9.4f} cost ${h['cost_basis'] or 0:<8.2f}{tail}")
+
+
+@main.command(name="holdings-eval")
+def holdings_eval():
+    """Evaluate holdings: fresh events + bull/bear/judge -> hold/add/trim (needs FMP + claude)."""
+    from .holdings import evaluate_holdings
+    evaluate_holdings(db.connect(), load_config(), progress=click.echo)
+
+
 @main.command()
 def history():
     """Show candidates across all runs."""
