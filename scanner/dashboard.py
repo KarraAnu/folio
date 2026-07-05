@@ -1,7 +1,10 @@
-"""Generate a self-contained HTML dashboard from the SQLite history.
+"""The dashboard UI. One HTML page with a shared `render(data)` used two ways:
 
-No server, no JS dependencies — data is embedded as JSON and rendered
-client-side, so the file can be opened directly or re-generated after each scan.
+- desktop app (scanner/app.py): baked data is null, so the page fetches live from
+  SQLite via the pywebview JS bridge and the header controls (Run Scan / Refresh)
+  are active.
+- static export (`scanner dashboard`): data is baked in, controls hidden — a
+  self-contained file that opens in any browser (offline fallback).
 """
 import json
 
@@ -14,15 +17,29 @@ TEMPLATE = """<!DOCTYPE html>
 <title>Media Stock Scanner</title>
 <style>
   :root { --bg:#11151c; --panel:#1a212c; --text:#dde4ee; --dim:#8b96a8;
-          --accent:#5eb0ff; --green:#4ade80; --amber:#fbbf24; }
+          --accent:#5eb0ff; --green:#4ade80; --amber:#fbbf24; --red:#f87171; }
   body { background:var(--bg); color:var(--text); font:14px/1.5 -apple-system,
-         "Segoe UI", sans-serif; margin:0; padding:24px 32px; }
-  h1 { font-size:20px; margin:0 0 4px; }
+         "Segoe UI", sans-serif; margin:0; padding:0 32px 32px; }
+  header { position:sticky; top:0; background:var(--bg); padding:16px 0 10px;
+           border-bottom:1px solid #232c3a; z-index:5; }
+  .barrow { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+  h1 { font-size:19px; margin:0; flex:0 0 auto; }
   h2 { font-size:15px; color:var(--dim); margin:28px 0 10px; text-transform:uppercase;
        letter-spacing:.08em; }
-  .sub { color:var(--dim); margin-bottom:20px; }
+  .sub { color:var(--dim); font-size:12px; }
+  button { background:var(--accent); color:#08121f; border:none; border-radius:6px;
+           padding:7px 14px; font-size:13px; font-weight:600; cursor:pointer; }
+  button.ghost { background:var(--panel); color:var(--text); border:1px solid #2b3546; }
+  button:disabled { opacity:.5; cursor:default; }
   input, select { background:var(--panel); color:var(--text); border:1px solid #2b3546;
-        border-radius:6px; padding:6px 10px; margin-right:8px; font-size:13px; }
+        border-radius:6px; padding:6px 10px; font-size:13px; }
+  #log { display:none; background:#0c1017; border:1px solid #232c3a; border-radius:6px;
+         font:11px/1.5 ui-monospace,monospace; color:var(--dim); padding:8px 10px;
+         margin-top:10px; max-height:140px; overflow:auto; white-space:pre-wrap; }
+  .tabs { display:flex; gap:4px; margin-top:12px; }
+  .tab { padding:6px 12px; border-radius:6px 6px 0 0; color:var(--dim); cursor:pointer;
+         font-size:13px; }
+  .tab.active { color:var(--text); background:var(--panel); }
   table { border-collapse:collapse; width:100%; background:var(--panel);
           border-radius:8px; overflow:hidden; }
   th, td { text-align:left; padding:8px 12px; border-bottom:1px solid #232c3a;
@@ -30,11 +47,12 @@ TEMPLATE = """<!DOCTYPE html>
   th { color:var(--dim); font-weight:600; cursor:pointer; user-select:none;
        white-space:nowrap; }
   tr:hover td { background:#202938; }
-  .tick { font-weight:700; color:var(--accent); white-space:nowrap; }
+  a.tick { font-weight:700; color:var(--accent); white-space:nowrap; text-decoration:none; }
+  a.tick:hover { text-decoration:underline; }
   .score { font-weight:700; }
   .new { color:var(--green); font-weight:600; }
   .flag { color:var(--amber); font-size:12px; }
-  .thesis { color:var(--dim); font-size:13px; max-width:640px; }
+  .thesis { color:var(--dim); font-size:13px; max-width:680px; }
   .bar { display:inline-block; height:10px; background:var(--accent);
          border-radius:3px; margin-right:8px; vertical-align:middle; }
   a { color:var(--accent); text-decoration:none; }
@@ -43,60 +61,88 @@ TEMPLATE = """<!DOCTYPE html>
 </style>
 </head>
 <body>
-<h1>Media Stock Scanner</h1>
-<div class="sub" id="runinfo"></div>
+<header>
+  <div class="barrow">
+    <h1>Media Stock Scanner</h1>
+    <button id="runbtn" onclick="runScan()">Run scan</button>
+    <button class="ghost" onclick="refresh()">Refresh</button>
+    <span class="sub" id="runinfo"></span>
+  </div>
+  <div id="log"></div>
+  <div class="tabs"><div class="tab active" data-tab="candidates">Candidates</div></div>
+</header>
 
-<h2>Latest candidates</h2>
-<div style="margin-bottom:10px">
-  <input id="q" placeholder="filter ticker / theme / thesis..." size="34">
-  <select id="runsel"></select>
+<div id="tab-candidates">
+  <div style="margin:16px 0 10px">
+    <input id="q" placeholder="filter ticker / theme / thesis..." size="34">
+    <select id="runsel"></select>
+  </div>
+  <table id="cands">
+    <thead><tr>
+      <th data-k="ticker">Ticker</th><th data-k="company">Company</th>
+      <th data-k="theme">Theme</th><th data-k="composite">Score</th>
+      <th data-k="novelty">N</th><th data-k="demand">D</th><th data-k="upside">U</th>
+      <th>Details</th>
+    </tr></thead>
+    <tbody></tbody>
+  </table>
+
+  <h2>Recurring tickers across runs (persistence = demand signal)</h2>
+  <table id="recur"><thead><tr>
+    <th>Ticker</th><th>Runs seen</th><th></th><th>Best score</th><th>Latest theme</th>
+  </tr></thead><tbody></tbody></table>
+
+  <h2>Runs</h2>
+  <table id="runs"><thead><tr>
+    <th>Run</th><th>Date (UTC)</th><th>Items</th><th>New</th><th>Shortlist</th><th>Candidates</th>
+  </tr></thead><tbody></tbody></table>
 </div>
-<table id="cands">
-  <thead><tr>
-    <th data-k="ticker">Ticker</th><th data-k="company">Company</th>
-    <th data-k="theme">Theme</th><th data-k="composite">Score</th>
-    <th data-k="novelty">N</th><th data-k="demand">D</th><th data-k="upside">U</th>
-    <th>Details</th>
-  </tr></thead>
-  <tbody></tbody>
-</table>
-
-<h2>Recurring tickers across runs (persistence = demand signal)</h2>
-<table id="recur"><thead><tr>
-  <th>Ticker</th><th>Runs seen</th><th></th><th>Best score</th><th>Latest theme</th>
-</tr></thead><tbody></tbody></table>
-
-<h2>Runs</h2>
-<table id="runs"><thead><tr>
-  <th>Run</th><th>Date (UTC)</th><th>Items</th><th>New</th><th>Shortlist</th><th>Candidates</th>
-</tr></thead><tbody></tbody></table>
 
 <script>
-const DATA = __DATA__;
-
-const runsel = document.getElementById("runsel");
-const runsWithCands = DATA.runs.filter(r => r.candidates > 0);
-runsWithCands.forEach(r => {
-  const o = document.createElement("option");
-  o.value = r.id; o.textContent = `run ${r.id} — ${r.date}`;
-  runsel.appendChild(o);
-});
-if (runsWithCands.length) runsel.value = runsWithCands[runsWithCands.length-1].id;
-
-let sortKey = "composite", sortDir = -1;
+const BAKED = __DATA__;              // null in the app (fetch live), data in static export
+const APP = !!window.pywebview || BAKED === null;
+let DATA = null, sortKey = "composite", sortDir = -1;
 
 function esc(s) { const d = document.createElement("span"); d.textContent = s ?? ""; return d.innerHTML; }
+function yahoo(t) { return "https://finance.yahoo.com/quote/" + encodeURIComponent(t); }
+function openUrl(u) {  // system browser via the bridge in-app; normal link in static export
+  if (window.pywebview) { pywebview.api.open_url(u); return false; }
+  return true;
+}
+function tickerLink(t) {
+  const u = yahoo(t);
+  return `<a class="tick" href="${u}" target="_blank" onclick="return openUrl('${u}')">${esc(t)}</a>`;
+}
+
+function render(data) {
+  DATA = data;
+  const runsel = document.getElementById("runsel");
+  const prev = runsel.value;
+  const withCands = DATA.runs.filter(r => r.candidates > 0);
+  runsel.innerHTML = withCands.map(r =>
+    `<option value="${r.id}">run ${r.id} — ${r.date}</option>`).join("");
+  if (withCands.length) {
+    runsel.value = withCands.some(r => String(r.id) === prev)
+      ? prev : withCands[withCands.length - 1].id;
+  }
+  renderCands();
+  renderRecur();
+  renderRuns();
+  document.getElementById("runinfo").textContent =
+    `${DATA.runs.length} runs · ${DATA.candidates.length} candidate rows · generated ${DATA.generated}`;
+}
 
 function renderCands() {
+  if (!DATA) return;
   const q = document.getElementById("q").value.toLowerCase();
-  const run = Number(runsel.value);
+  const run = Number(document.getElementById("runsel").value);
   let rows = DATA.candidates.filter(c => c.run_id === run);
   if (q) rows = rows.filter(c =>
     (c.ticker + " " + c.company + " " + c.theme + " " + c.thesis).toLowerCase().includes(q));
   rows.sort((a,b) => (a[sortKey] > b[sortKey] ? 1 : -1) * sortDir);
   document.querySelector("#cands tbody").innerHTML = rows.map(c => `
     <tr>
-      <td class="tick">${esc(c.ticker)}
+      <td>${tickerLink(c.ticker)}
         ${c.theme_status === "escalating" ? ' <span class="flag">escalating</span>'
           : c.is_new ? ' <span class="new">new</span>' : ''}</td>
       <td>${esc(c.company)}<br><span class="thesis">${esc(c.meta)}</span></td>
@@ -114,15 +160,31 @@ function renderCands() {
         ${(c.numbers || []).length ? `<div class="thesis"><b>Numbers:</b> ${esc(c.numbers.join(" · "))}</div>` : ""}
         ${c.flags.length ? `<div class="flag">⚠️ ${esc(c.flags.join(" · "))}</div>` : ""}
         ${(c.battery_notes || []).length ? `<div class="thesis"><b>Checks:</b> ${esc(c.battery_notes.join(" · "))}</div>` : ""}
-        ${(c.etf_peers || []).length ? `<div class="thesis"><b>ETF peers:</b> ${esc(c.etf_peers.join(", "))}</div>` : ""}
+        ${(c.etf_peers || []).length ? `<div class="thesis"><b>ETF peers:</b> ${c.etf_peers.map(tickerLink).join(", ")}</div>` : ""}
         <div class="evidence">${c.evidence_urls.map(u =>
-          `<a href="${esc(u)}" target="_blank">${esc(u)}</a>`).join("")}</div>
+          `<a href="${esc(u)}" target="_blank" onclick="return openUrl('${esc(u)}')">${esc(u)}</a>`).join("")}</div>
       </details></td>
     </tr>`).join("");
 }
 
+function renderRecur() {
+  const maxRuns = Math.max(1, ...DATA.recurring.map(r => r.runs));
+  document.querySelector("#recur tbody").innerHTML = DATA.recurring.length
+    ? DATA.recurring.map(r => `
+      <tr><td>${tickerLink(r.ticker)}</td><td>${r.runs}</td>
+      <td><span class="bar" style="width:${120 * r.runs / maxRuns}px"></span></td>
+      <td>${r.best}</td><td class="thesis">${esc(r.latest_theme)}</td></tr>`).join("")
+    : '<tr><td colspan="5" class="thesis">nothing recurring yet — needs 2+ scans</td></tr>';
+}
+
+function renderRuns() {
+  document.querySelector("#runs tbody").innerHTML = DATA.runs.slice().reverse().map(r => `
+    <tr><td>${r.id}</td><td>${r.date}</td><td>${r.items}</td>
+    <td>${r.new_items}</td><td>${r.shortlist}</td><td>${r.candidates}</td></tr>`).join("");
+}
+
 document.getElementById("q").addEventListener("input", renderCands);
-runsel.addEventListener("change", renderCands);
+document.getElementById("runsel").addEventListener("change", renderCands);
 document.querySelectorAll("#cands th[data-k]").forEach(th =>
   th.addEventListener("click", () => {
     const k = th.dataset.k;
@@ -130,25 +192,44 @@ document.querySelectorAll("#cands th[data-k]").forEach(th =>
     sortKey = k; renderCands();
   }));
 
-const maxRuns = Math.max(1, ...DATA.recurring.map(r => r.runs));
-document.querySelector("#recur tbody").innerHTML = DATA.recurring.length
-  ? DATA.recurring.map(r => `
-    <tr><td class="tick">${esc(r.ticker)}</td><td>${r.runs}</td>
-    <td><span class="bar" style="width:${120 * r.runs / maxRuns}px"></span></td>
-    <td>${r.best}</td><td class="thesis">${esc(r.latest_theme)}</td></tr>`).join("")
-  : '<tr><td colspan="5" class="thesis">nothing recurring yet — needs 2+ scans</td></tr>';
+// ---- app controls (only functional in the pywebview window) ----
+const runbtn = document.getElementById("runbtn"), logEl = document.getElementById("log");
+function appendLog(line) {              // called from Python during a scan
+  logEl.style.display = "block";
+  logEl.textContent += line + "\\n";
+  logEl.scrollTop = logEl.scrollHeight;
+}
+function setRunning(b) { runbtn.disabled = b; runbtn.textContent = b ? "Scanning…" : "Run scan"; }
+async function runScan() {
+  if (!window.pywebview) { alert("Run scan works in the desktop app (uv run scanner app)."); return; }
+  setRunning(true); logEl.textContent = ""; logEl.style.display = "block";
+  try { await pywebview.api.run_scan(); } catch (e) { appendLog("error: " + e); setRunning(false); }
+}
+function scanDone(ok) {                 // called from Python when the thread finishes
+  setRunning(false);
+  appendLog(ok ? "— scan complete —" : "— scan failed (see log) —");
+  refresh();
+}
+async function refresh() {
+  if (window.pywebview) render(await pywebview.api.get_data());
+  else if (BAKED) render(BAKED);
+}
 
-document.querySelector("#runs tbody").innerHTML = DATA.runs.slice().reverse().map(r => `
-  <tr><td>${r.id}</td><td>${r.date}</td><td>${r.items}</td>
-  <td>${r.new_items}</td><td>${r.shortlist}</td><td>${r.candidates}</td></tr>`).join("");
-
-document.getElementById("runinfo").textContent =
-  `${DATA.runs.length} runs · ${DATA.candidates.length} candidate rows · generated ${DATA.generated}`;
-renderCands();
+function boot() {
+  if (BAKED) { runbtn.style.display = "none"; render(BAKED); return; }  // static export
+  if (window.pywebview && window.pywebview.api) refresh();
+  else window.addEventListener("pywebviewready", refresh);
+}
+boot();
 </script>
 </body>
 </html>
 """
+
+
+def dashboard_html(baked_data: dict | None = None) -> str:
+    """Full page. baked_data=None → app shell (fetches live); a dict → static export."""
+    return TEMPLATE.replace("__DATA__", json.dumps(baked_data) if baked_data is not None else "null")
 
 
 def build_data(conn) -> dict:
@@ -225,7 +306,6 @@ def build_data(conn) -> dict:
 
 def write_dashboard(conn) -> str:
     REPORTS_DIR.mkdir(exist_ok=True)
-    html = TEMPLATE.replace("__DATA__", json.dumps(build_data(conn)))
     path = REPORTS_DIR / "dashboard.html"
-    path.write_text(html)
+    path.write_text(dashboard_html(build_data(conn)))
     return str(path)

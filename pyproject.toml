@@ -13,6 +13,7 @@ dependencies = [
     "numpy>=2.4.6",
     "requests>=2.34.2",
     "mcp>=1.28.1",
+    "pywebview>=6.2.1",
 ]
 
 [project.scripts]
