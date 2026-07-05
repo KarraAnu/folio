@@ -34,8 +34,15 @@ candidate, first build the strongest BULL case the numbers allow, then the stron
 case the numbers allow, then JUDGE which side the evidence favors. Arguing both sides
 before judging is the point — do not skip straight to a verdict.
 
-For each candidate below you have the theme, the thesis, and the media-side conviction
-score. Use the stock-eval tools for every number.
+For each candidate below you have the theme, the thesis, the media-side conviction score
+(and its novelty/demand/upside split), and the theme's cross-scan status. Use the
+stock-eval tools for every number.
+
+The theme_status is a real signal the tools cannot see, so factor it into the judgment:
+"escalating" means the idea has recurred across scans AND is accelerating (sustained,
+building demand — a point in the bull's favor); "recurring" means it keeps reappearing
+without new development (likely already widely known / priced in — a point for the bear);
+"new" is a first sighting (neutral — novelty intact but unconfirmed by persistence).
 
 Process (be efficient with tool calls):
 1. Call analyze_stocks ONCE with all tickers (compact=true) to get the full batteries.
@@ -108,6 +115,13 @@ def vet_candidates(candidates: list[dict], cfg: dict) -> None:
             "theme": c["theme"],
             "thesis": c["thesis"],
             "media_score": c.get("composite"),
+            # media-layer conviction split (context no tool can supply)
+            "media_novelty": c.get("novelty"),
+            "media_demand": c.get("demand"),
+            "media_upside": c.get("upside"),
+            # cross-scan persistence — a tool can't know this. new = first sighting;
+            # escalating = seen before and accelerating; recurring = old news
+            "theme_status": c.get("theme_status", "new"),
             # scanner-computed cautions (deterministic) the judge must weigh —
             # e.g. "already ran up 101% in 3mo — idea may be priced in"
             "scanner_cautions": c.get("flags", []),
