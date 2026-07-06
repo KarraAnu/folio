@@ -163,31 +163,47 @@ def vet_candidates(candidates: list[dict], cfg: dict) -> None:
 
 def _run_vet(prompt: str, brief: list[dict], tools: list[str], cfg: dict,
              sa_path, label: str, progress=print) -> dict | None:
-    """Launch one claude -p vetting call with the stock-eval MCP server. None on failure."""
+    """Launch a claude -p vetting call with the stock-eval MCP server.
+
+    A whole run's verdicts ride on this one call, so a transient claude -p / MCP
+    failure would otherwise wipe every verdict — retry once with a short backoff.
+    Returns None only if both attempts fail.
+    """
+    import time
+
     vcfg = cfg.get("vet", {})
     allowed = ",".join(f"mcp__stock-eval__{t}" for t in tools)
-    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
-        json.dump(_mcp_config(sa_path), f)
-        mcp_path = f.name
-    try:
-        cmd = [claude_bin(), "-p", "--output-format", "json",
-               "--mcp-config", mcp_path, "--strict-mcp-config",
-               "--allowedTools", allowed]
-        if vcfg.get("model"):
-            cmd += ["--model", vcfg["model"]]
-        progress(f"  vet: {label} -> claude -p + stock-eval tools "
-                 f"(model={vcfg.get('model') or 'default'})")
-        proc = subprocess.run(cmd, input=prompt + json.dumps(brief, indent=1),
-                              capture_output=True, text=True,
-                              timeout=vcfg.get("timeout_seconds", 900))
-        if proc.returncode != 0:
-            raise RuntimeError(f"claude -p exit {proc.returncode}: {proc.stderr[:300]}")
-        return parse_claude_output(proc.stdout)
-    except Exception as e:
-        progress(f"  vet: failed ({e})")
-        return None
-    finally:
-        os.unlink(mcp_path)
+    attempts = vcfg.get("attempts", 2)
+    last_err = None
+    for attempt in range(1, attempts + 1):
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+            json.dump(_mcp_config(sa_path), f)
+            mcp_path = f.name
+        try:
+            cmd = [claude_bin(), "-p", "--output-format", "json",
+                   "--mcp-config", mcp_path, "--strict-mcp-config",
+                   "--allowedTools", allowed]
+            if vcfg.get("model"):
+                cmd += ["--model", vcfg["model"]]
+            suffix = f" (attempt {attempt}/{attempts})" if attempt > 1 else ""
+            progress(f"  vet: {label} -> claude -p + stock-eval tools "
+                     f"(model={vcfg.get('model') or 'default'}){suffix}")
+            proc = subprocess.run(cmd, input=prompt + json.dumps(brief, indent=1),
+                                  capture_output=True, text=True,
+                                  timeout=vcfg.get("timeout_seconds", 900))
+            if proc.returncode != 0:
+                raise RuntimeError(f"claude -p exit {proc.returncode}: {proc.stderr[:300]}")
+            return parse_claude_output(proc.stdout)
+        except Exception as e:
+            last_err = e
+            progress(f"  vet: attempt {attempt} failed ({e})")
+            if attempt < attempts:
+                time.sleep(5)
+        finally:
+            os.unlink(mcp_path)
+    progress(f"  vet: FAILED after {attempts} attempts ({last_err}) — "
+             f"candidates ranked by media score this run; re-run to get verdicts")
+    return None
 
 
 # --- holdings evaluation (Phase 2) ---
