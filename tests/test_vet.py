@@ -1,4 +1,8 @@
-from scanner.vet import VET_TOOLS, _mcp_config, vet_candidates
+import json
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from scanner.vet import VET_TOOLS, _mcp_config, _run_vet, vet_candidates
 
 
 def test_disabled_is_noop():
@@ -21,6 +25,37 @@ def test_mcp_config_shape(tmp_path):
     server = conf["mcpServers"]["stock-eval"]
     assert server["args"] == [str(tmp_path / "server.py")]
     assert "FMP_API_KEY" in server["env"]
+
+
+def test_quota_error_skips_retry(tmp_path):
+    # session-limit exhaustion resets hours later — a 5s retry must NOT fire
+    (tmp_path / "server.py").touch()
+    envelope = json.dumps({"is_error": True,
+                           "result": "You've hit your session limit · resets 5:40am"})
+    lines = []
+    with patch("scanner.vet.subprocess.run",
+               return_value=SimpleNamespace(returncode=0, stdout=envelope,
+                                            stderr="")) as run:
+        out = _run_vet("p", [{"ticker": "X"}], VET_TOOLS,
+                       {"vet": {"enabled": True, "attempts": 2}}, tmp_path,
+                       label="1 candidates", progress=lines.append)
+    assert out is None
+    assert run.call_count == 1  # no second attempt
+    assert any("limit exhausted" in ln for ln in lines)
+
+
+def test_transient_error_still_retries(tmp_path):
+    (tmp_path / "server.py").touch()
+    envelope = json.dumps({"is_error": True, "result": "MCP server crashed"})
+    with patch("scanner.vet.subprocess.run",
+               return_value=SimpleNamespace(returncode=0, stdout=envelope,
+                                            stderr="")) as run, \
+         patch("time.sleep"):
+        out = _run_vet("p", [{"ticker": "X"}], VET_TOOLS,
+                       {"vet": {"enabled": True, "attempts": 2}}, tmp_path,
+                       label="1 candidates", progress=lambda *_: None)
+    assert out is None
+    assert run.call_count == 2
 
 
 def test_vet_tools_are_read_only():

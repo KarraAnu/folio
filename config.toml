@@ -40,6 +40,7 @@ max_chars = 1200
 enabled = true
 model = "opus"
 timeout_seconds = 900
+attempts = 2       # retries for transient failures (session-limit errors never retry)
 
 [stock_assist]
 # deterministic numbers layer (github.com/KarraAnu/stock_assist, cloned locally)

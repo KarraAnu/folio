@@ -14,7 +14,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from .analyze import claude_bin, parse_claude_output
+from .analyze import ClaudeQuotaError, claude_bin, parse_claude_output
 
 # read-only analysis tools only — no journaling, no paper trading, no writes
 VET_TOOLS = [
@@ -194,6 +194,11 @@ def _run_vet(prompt: str, brief: list[dict], tools: list[str], cfg: dict,
             if proc.returncode != 0:
                 raise RuntimeError(f"claude -p exit {proc.returncode}: {proc.stderr[:300]}")
             return parse_claude_output(proc.stdout)
+        except ClaudeQuotaError as e:
+            # a hard subscription limit — a 5s retry can't help (run 11's real cause)
+            progress(f"  vet: Claude limit exhausted ({e}) — no verdicts this pass; "
+                     "re-run after the limit resets")
+            return None
         except Exception as e:
             last_err = e
             progress(f"  vet: attempt {attempt} failed ({e})")

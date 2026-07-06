@@ -62,6 +62,17 @@ CANDIDATE IDEAS:
 """
 
 
+class ClaudeQuotaError(RuntimeError):
+    """The subscription's session/usage limit is exhausted — retrying won't help.
+
+    The error message carries the reset time when claude -p provides it
+    (e.g. "You've hit your session limit · resets 5:40am").
+    """
+
+
+_QUOTA_MARKERS = ("session limit", "usage limit", "rate limit")
+
+
 def claude_bin() -> str:
     """Resolve the claude CLI: $CLAUDE_BIN, then PATH, then the desktop-app bundle."""
     if os.environ.get("CLAUDE_BIN"):
@@ -90,7 +101,10 @@ def parse_claude_output(stdout: str) -> dict:
     """
     envelope = json.loads(stdout)
     if envelope.get("is_error"):
-        raise RuntimeError(f"claude -p error: {envelope.get('result', 'unknown')}")
+        msg = str(envelope.get("result", "unknown"))
+        if any(m in msg.lower() for m in _QUOTA_MARKERS):
+            raise ClaudeQuotaError(msg)
+        raise RuntimeError(f"claude -p error: {msg}")
     text = envelope.get("result", "").strip()
     # tolerate accidental markdown fences
     if text.startswith("```"):
@@ -177,6 +191,12 @@ def analyze(items: list[Item], cfg: dict, prior_themes: list[dict] | None = None
         try:
             result = _call_with_retry(EXTRACT_PROMPT + spike_block + _format_items(chunk),
                                       model=cfg["analyze"].get("extract_model", ""))
+        except ClaudeQuotaError as e:
+            # every remaining chunk would fail the same way — stop burning calls
+            failed += len(chunks) - n + 1
+            print(f"  analyze: Claude limit exhausted ({e}) — aborting extraction; "
+                  "re-run the scan after the limit resets")
+            break
         except Exception as e:
             failed += 1
             print(f"  analyze: chunk {n} failed ({e}); continuing without it")

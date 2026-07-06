@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from scanner.analyze import _flatten_ideas, parse_claude_output
+from scanner.analyze import ClaudeQuotaError, _flatten_ideas, parse_claude_output
 
 
 def envelope(result: str, is_error: bool = False) -> str:
@@ -32,6 +32,14 @@ def test_prose_around_json():
 def test_error_envelope_raises():
     with pytest.raises(RuntimeError, match="Not logged in"):
         parse_claude_output(envelope("Not logged in · Please run /login", is_error=True))
+
+
+def test_session_limit_raises_quota_error():
+    # ClaudeQuotaError subclasses RuntimeError, so generic handlers still catch it
+    with pytest.raises(ClaudeQuotaError, match="resets 5:40am"):
+        parse_claude_output(envelope(
+            "You've hit your session limit · resets 5:40am (America/Los_Angeles)",
+            is_error=True))
 
 
 def test_no_json_raises():

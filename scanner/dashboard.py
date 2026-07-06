@@ -79,6 +79,8 @@ TEMPLATE = """<!DOCTYPE html>
   <div style="margin:16px 0 10px">
     <input id="q" placeholder="filter ticker / theme / thesis..." size="34">
     <select id="runsel"></select>
+    <span id="vetnote" class="flag" style="display:none">⚠️ no judge verdicts for this run
+      (vet pass failed — likely a Claude session limit) · ranked by media score · re-run to vet</span>
   </div>
   <table id="cands">
     <thead><tr>
@@ -178,6 +180,8 @@ function renderCands() {
   const q = document.getElementById("q").value.toLowerCase();
   const run = Number(document.getElementById("runsel").value);
   let rows = DATA.candidates.filter(c => c.run_id === run);
+  document.getElementById("vetnote").style.display =
+    (rows.length && rows.every(c => c.vet_score == null)) ? "" : "none";
   if (q) rows = rows.filter(c =>
     (c.ticker + " " + c.company + " " + c.theme + " " + c.thesis).toLowerCase().includes(q));
   rows.sort((a,b) => { const x = sortVal(a,sortKey), y = sortVal(b,sortKey);
