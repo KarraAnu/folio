@@ -33,3 +33,22 @@ def test_prior_judgments_empty_inputs(tmp_path, monkeypatch):
     conn = _conn(tmp_path, monkeypatch)
     assert sdb.prior_judgments(conn, [], before_run=5) == {}
     assert sdb.prior_judgments(conn, ["MU"], before_run=1) == {}
+
+
+def test_leaderboard_aggregates(tmp_path, monkeypatch):
+    conn = _conn(tmp_path, monkeypatch)
+    r1, r2 = sdb.start_run(conn), sdb.start_run(conn)
+    _save(conn, r1, "MU", "mixed", 5.5)
+    _save(conn, r2, "MU", "supported", 7.0)
+    _save(conn, r2, "SOLO")                    # flagged once, never vetted
+
+    lb = {d["ticker"]: d for d in sdb.leaderboard(conn)}
+    mu = lb["MU"]
+    assert mu["times_seen"] == 2
+    assert mu["trajectory"] == [5.5, 7.0]      # oldest -> newest
+    assert mu["latest_score"] == 7.0 and mu["best_score"] == 7.0
+    assert mu["latest_verdict"] == "supported"
+    assert lb["SOLO"]["latest_score"] is None
+    # vetted tickers rank above never-vetted ones
+    order = [d["ticker"] for d in sdb.leaderboard(conn)]
+    assert order.index("MU") < order.index("SOLO")

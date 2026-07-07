@@ -25,7 +25,7 @@ def test_cli_scan_delegates(monkeypatch):
 
 def test_api_get_data_shape():
     data = Api().get_data()
-    assert set(data) >= {"runs", "candidates", "recurring", "generated"}
+    assert set(data) >= {"runs", "candidates", "leaderboard", "generated"}
     assert isinstance(data["candidates"], list)
 
 
@@ -59,7 +59,7 @@ def test_open_url_uses_webbrowser(monkeypatch):
 def test_app_shell_fetches_live_static_bakes():
     shell = dashboard_html(None)
     assert "const BAKED = null;" in shell
-    static = dashboard_html({"runs": [], "candidates": [], "recurring": [], "generated": "x"})
+    static = dashboard_html({"runs": [], "candidates": [], "leaderboard": [], "generated": "x"})
     assert '"candidates": []' in static
 
 

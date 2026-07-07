@@ -445,6 +445,45 @@ def conviction_watchlist(conn, window_days: int = 14) -> list[dict]:
     return [dict(r) for r in rows]
 
 
+def leaderboard(conn) -> list[dict]:
+    """One row per ticker EVER flagged: judgment trajectory + discovery returns.
+
+    Returns (2w/1m/3m) are measured from the FIRST flag — "what happened after
+    we first discovered it" — and fill in as backtest horizons mature."""
+    rows = conn.execute(
+        """SELECT c.ticker, c.run_id, c.vet_score, c.vet_verdict, c.composite,
+                  c.flag_date, c.ret_2w, c.ret_1m, c.ret_3m,
+                  t.name AS theme, r.started_at
+           FROM candidates c JOIN themes t ON t.id = c.theme_id
+           JOIN runs r ON r.id = c.run_id ORDER BY c.run_id""").fetchall()
+    by: dict[str, dict] = {}
+    for r in rows:
+        d = by.get(r["ticker"])
+        if d is None:
+            d = by[r["ticker"]] = {
+                "ticker": r["ticker"],
+                "first_seen": (r["flag_date"] or r["started_at"] or "")[:10],
+                "ret_2w": r["ret_2w"], "ret_1m": r["ret_1m"], "ret_3m": r["ret_3m"],
+                "run_ids": set(), "trajectory": [], "best_score": None,
+            }
+        d["run_ids"].add(r["run_id"])
+        if r["vet_score"] is not None:
+            d["trajectory"].append(r["vet_score"])
+            d["best_score"] = max(d["best_score"] or 0, r["vet_score"])
+        d["latest_score"] = r["vet_score"]
+        d["latest_verdict"] = r["vet_verdict"]
+        d["latest_composite"] = r["composite"]
+        d["latest_theme"] = r["theme"]
+        d["latest_date"] = (r["started_at"] or "")[:10]
+    out = []
+    for d in by.values():
+        d["times_seen"] = len(d.pop("run_ids"))
+        out.append(d)
+    out.sort(key=lambda d: (d["latest_score"] is None,
+                            -(d["latest_score"] or 0), -d["times_seen"]))
+    return out
+
+
 # --- holdings (Phase 2) ---
 
 def set_holding(conn, ticker: str, qty: float, cost_basis: float | None):

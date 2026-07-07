@@ -105,6 +105,7 @@ TEMPLATE = """<!DOCTYPE html>
   </details>
   <div class="tabs">
     <div class="tab active" data-tab="candidates">Candidates</div>
+    <div class="tab" data-tab="leaderboard">Leaderboard</div>
     <div class="tab" data-tab="holdings">Holdings</div>
   </div>
 </header>
@@ -132,15 +133,32 @@ TEMPLATE = """<!DOCTYPE html>
     <tbody></tbody>
   </table>
 
-  <h2>Recurring tickers across runs (persistence = demand signal)</h2>
-  <table id="recur"><thead><tr>
-    <th>Ticker</th><th>Runs seen</th><th></th><th>Best score</th><th>Latest theme</th>
-  </tr></thead><tbody></tbody></table>
-
   <h2>Runs</h2>
   <table id="runs"><thead><tr>
     <th>Run</th><th>Date (UTC)</th><th>Status</th><th>Items</th><th>New</th><th>Shortlist</th><th>Candidates</th>
   </tr></thead><tbody></tbody></table>
+</div>
+
+<div id="tab-leaderboard" style="display:none">
+  <p class="sub" style="margin:14px 0 10px">Every ticker ever flagged, ranked by the judge's
+    latest conviction. Scores from runs older than a week are dimmed (judged under older
+    data — re-appears refresh them). Returns are measured from FIRST discovery and fill in
+    as the 2w/1m/3m horizons mature.</p>
+  <table id="lb">
+    <thead><tr>
+      <th data-lk="ticker">Ticker</th>
+      <th data-lk="latest" title="Judge's latest conviction (date judged)">Latest&nbsp;judge</th>
+      <th data-lk="verdict">Verdict</th>
+      <th data-lk="best" title="Best judge score ever">Best</th>
+      <th data-lk="seen" title="Distinct runs this ticker was flagged in">Seen</th>
+      <th title="Judge score across runs, oldest to newest">Trajectory</th>
+      <th data-lk="ret_2w" title="Return 2 weeks after first flag">2w</th>
+      <th data-lk="ret_1m" title="Return 1 month after first flag">1m</th>
+      <th data-lk="ret_3m" title="Return 3 months after first flag">3m</th>
+      <th>Latest theme</th>
+    </tr></thead>
+    <tbody></tbody>
+  </table>
 </div>
 
 <div id="tab-holdings" style="display:none">
@@ -204,7 +222,7 @@ function render(data) {
   }
   renderCands();
   renderWatchlist();
-  renderRecur();
+  renderLeaderboard();
   renderRuns();
   document.getElementById("runinfo").textContent =
     `${DATA.runs.length} runs · ${DATA.candidates.length} candidate rows · generated ${DATA.generated}`;
@@ -264,15 +282,46 @@ function renderCands() {
     </tr>`).join("");
 }
 
-function renderRecur() {
-  const maxRuns = Math.max(1, ...DATA.recurring.map(r => r.runs));
-  document.querySelector("#recur tbody").innerHTML = DATA.recurring.length
-    ? DATA.recurring.map(r => `
-      <tr><td>${tickerLink(r.ticker)}</td><td>${r.runs}</td>
-      <td><span class="bar" style="width:${120 * r.runs / maxRuns}px"></span></td>
-      <td>${r.best}</td><td class="thesis">${esc(r.latest_theme)}</td></tr>`).join("")
-    : '<tr><td colspan="5" class="thesis">nothing recurring yet — needs 2+ scans</td></tr>';
+// ---- all-time leaderboard ----
+let lbKey = "latest", lbDir = -1;
+function lbVal(d, k) {
+  if (k === "latest") return d.latest_score ?? -1;
+  if (k === "best") return d.best_score ?? -1;
+  if (k === "seen") return d.times_seen;
+  if (k === "verdict") return VERDICT_RANK[d.latest_verdict] ?? 0;
+  return d[k] ?? (k === "ticker" ? "" : -999);
 }
+function fmtRet(v) {
+  if (v == null) return '<span class="sub">—</span>';
+  const cls = v >= 0 ? "new" : "flag";
+  return `<span class="${cls}">${v > 0 ? "+" : ""}${v.toFixed(1)}%</span>`;
+}
+function renderLeaderboard() {
+  const rows = (DATA.leaderboard || []).slice();
+  rows.sort((a,b) => { const x = lbVal(a,lbKey), y = lbVal(b,lbKey);
+    return (x > y ? 1 : x < y ? -1 : 0) * lbDir; });
+  const weekAgo = new Date(Date.now() - 7 * 864e5).toISOString().slice(0, 10);
+  document.querySelector("#lb tbody").innerHTML = rows.length ? rows.map(d => {
+    const stale = (d.latest_date || "") < weekAgo;
+    return `<tr>
+      <td>${tickerLink(d.ticker)}${(DATA.watchlist || []).some(w => w.ticker === d.ticker) ? " ⭐" : ""}</td>
+      <td class="score" ${stale ? 'style="opacity:.45" title="judged over a week ago"' : ""}>
+        ${d.latest_score ?? "—"} <span class="sub">${esc(d.latest_date || "")}</span></td>
+      <td>${d.latest_verdict ? (VERDICT_BADGE[d.latest_verdict] + " " + d.latest_verdict) : "—"}</td>
+      <td>${d.best_score ?? "—"}</td>
+      <td>${d.times_seen}</td>
+      <td class="sub">${(d.trajectory || []).join(" → ") || "—"}</td>
+      <td>${fmtRet(d.ret_2w)}</td><td>${fmtRet(d.ret_1m)}</td><td>${fmtRet(d.ret_3m)}</td>
+      <td class="thesis">${esc(d.latest_theme || "")}</td>
+    </tr>`;
+  }).join("") : '<tr><td colspan="10" class="empty">nothing discovered yet — run a scan</td></tr>';
+}
+document.querySelectorAll("#lb th[data-lk]").forEach(th =>
+  th.addEventListener("click", () => {
+    const k = th.dataset.lk;
+    lbDir = (lbKey === k) ? -lbDir : (k === "ticker" ? 1 : -1);
+    lbKey = k; renderLeaderboard();
+  }));
 
 function renderWatchlist() {
   const el = document.getElementById("watchlist"), wl = DATA.watchlist || [];
@@ -372,8 +421,8 @@ async function refresh() {
 function renderTab(name) {
   document.querySelectorAll(".tab").forEach(t =>
     t.classList.toggle("active", t.dataset.tab === name));
-  document.getElementById("tab-candidates").style.display = name === "candidates" ? "" : "none";
-  document.getElementById("tab-holdings").style.display = name === "holdings" ? "" : "none";
+  for (const pane of ["candidates", "leaderboard", "holdings"])
+    document.getElementById("tab-" + pane).style.display = name === pane ? "" : "none";
   if (name === "holdings") loadHoldings();
 }
 document.querySelectorAll(".tab").forEach(t =>
@@ -530,21 +579,8 @@ def build_data(conn) -> dict:
         })
         seen_before.add(d["ticker"])
 
-    recurring = [
-        {
-            "ticker": r["ticker"], "runs": r["runs"], "best": r["best"],
-            "latest_theme": r["latest_theme"],
-        }
-        for r in conn.execute(
-            """SELECT ticker, COUNT(DISTINCT c.run_id) AS runs, MAX(composite) AS best,
-                      (SELECT t2.name FROM candidates c2 JOIN themes t2 ON t2.id = c2.theme_id
-                       WHERE c2.ticker = c.ticker ORDER BY c2.run_id DESC LIMIT 1) AS latest_theme
-               FROM candidates c GROUP BY ticker HAVING runs > 1
-               ORDER BY runs DESC, best DESC"""
-        )
-    ]
-
     from . import db as _db
+    lb = _db.leaderboard(conn)
     try:
         from .config import load_config
         window = load_config().get("watchlist", {}).get("window_days", 14)
@@ -559,7 +595,7 @@ def build_data(conn) -> dict:
     return {
         "runs": runs,
         "candidates": candidates,
-        "recurring": recurring,
+        "leaderboard": lb,
         "watchlist": watchlist,
         "generated": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
     }
