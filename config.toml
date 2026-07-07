@@ -59,6 +59,14 @@ fmp_congress = true    # senate + house purchases (on existing FMP plan)
 fmp_gainers = true     # biggest gainers — "already moved" marker
 hint_lines = 12        # max tickers in the prompt hint block
 
+[email]
+# digest to Gmail after each scan / holdings eval; needs GMAIL_ADDRESS +
+# GMAIL_APP_PASSWORD in .env (DIGEST_TO optional). Missing creds = quiet skip.
+enabled = true
+
+[watchlist]
+window_days = 14   # "supported" in 2+ runs within this window -> conviction pick
+
 [prefilter]
 shortlist_size = 120
 recency_half_life_hours = 36

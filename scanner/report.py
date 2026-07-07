@@ -14,7 +14,7 @@ def _fmt_mcap(mcap) -> str:
 
 
 def render(candidates: list[dict], run_id: int, recurring: set[str],
-           stats: dict) -> str:
+           stats: dict, watchlist: list[dict] | None = None) -> str:
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
     # rank by the JUDGE's final conviction (falls back to the media score when the
@@ -35,6 +35,12 @@ def render(candidates: list[dict], run_id: int, recurring: set[str],
         "> Ranked by the **judge score** (final conviction after vetting the numbers), "
         "not the media score.",
         "",
+    ]
+    if watchlist:
+        picks = " · ".join(f"**{w['ticker']}** ({w['times']}× supported, "
+                           f"best {w['best_score'] or '?'})" for w in watchlist)
+        lines += [f"⭐ **Conviction watchlist** (judge-supported in 2+ recent runs): {picks}", ""]
+    lines += [
         "| # | Ticker | Company | Theme | Judge score | Verdict | Media score | Theme status |",
         "|---|--------|---------|-------|:-----------:|:-------:|:-----------:|--------------|",
     ]

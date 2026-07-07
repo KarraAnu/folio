@@ -72,6 +72,31 @@ def dashboard(no_open: bool):
 
 
 @main.command()
+@click.argument("run_id", type=int, required=False)
+@click.option("--holdings", "send_holdings", is_flag=True,
+              help="Email the latest holdings calls instead of a scan digest.")
+def email(run_id: int | None, send_holdings: bool):
+    """(Re)send the results digest to your Gmail (needs GMAIL_* in .env)."""
+    from .digest import email_enabled, render_holdings_digest, render_scan_digest, send_email
+
+    cfg = load_config()
+    conn = db.connect()
+    if not email_enabled(cfg):
+        raise click.ClickException(
+            "email not configured — set GMAIL_ADDRESS and GMAIL_APP_PASSWORD in .env "
+            "(Google Account → Security → 2-Step Verification → App passwords)")
+    if send_holdings:
+        subject, body = render_holdings_digest(conn, cfg)
+    else:
+        rid = run_id or db.latest_run_id(conn)
+        if not rid:
+            raise click.ClickException("no completed runs to email")
+        subject, body = render_scan_digest(conn, rid, cfg)
+    if not send_email(subject, body):
+        raise click.ClickException("send failed — check the app password")
+
+
+@main.command()
 def performance():
     """Backtest: fixed-horizon returns (2w/1m/3m) per candidate vs SPY (needs FMP key)."""
     from .backtest import HORIZONS, spy_returns, update_returns

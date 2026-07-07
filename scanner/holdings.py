@@ -107,4 +107,7 @@ def evaluate_holdings(conn, cfg: dict, progress: Callable[[str], None] = print,
     for e in evals:
         db.save_holding_eval(conn, e)
     progress(f"done — {len(evals)} positions evaluated")
+    if evals:
+        from .digest import maybe_email_holdings
+        maybe_email_holdings(conn, cfg, progress)
     return len(evals)

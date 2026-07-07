@@ -164,9 +164,14 @@ def _run(cfg, conn, progress, dry_run, cancel, run_id, stage) -> int | None:
 
     stats = {"item_count": len(items), "new_item_count": new_count,
              "shortlist_count": len(short)}
-    path = write_report(render(candidates, run_id, recurring, stats), run_id)
+    watchlist = db.conviction_watchlist(
+        conn, cfg.get("watchlist", {}).get("window_days", 14))
+    path = write_report(render(candidates, run_id, recurring, stats, watchlist), run_id)
     progress(f"report written: {path}")
 
     from .dashboard import write_dashboard
     progress(f"dashboard updated: {write_dashboard(conn)}")
+
+    from .digest import maybe_email_scan
+    maybe_email_scan(conn, run_id, cfg, progress)
     return run_id

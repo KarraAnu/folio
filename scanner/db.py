@@ -392,6 +392,25 @@ def baseline_ticker_mentions(conn, before_run: int, window: int = 5) -> dict[str
     return {r["ticker"]: r["total"] / len(run_ids) for r in rows}
 
 
+def conviction_watchlist(conn, window_days: int = 14) -> list[dict]:
+    """Tickers the judge called "supported" in 2+ runs within the last
+    window_days — persistence within a tight window is the strongest signal
+    (a supported verdict from months ago doesn't count)."""
+    rows = conn.execute(
+        """SELECT c.ticker, COUNT(DISTINCT c.run_id) AS times,
+                  MAX(r.started_at) AS last_seen, MAX(c.vet_score) AS best_score,
+                  (SELECT t2.name FROM candidates c2 JOIN themes t2 ON t2.id = c2.theme_id
+                   WHERE c2.ticker = c.ticker AND c2.vet_verdict = 'supported'
+                   ORDER BY c2.run_id DESC LIMIT 1) AS latest_theme
+           FROM candidates c JOIN runs r ON r.id = c.run_id
+           WHERE c.vet_verdict = 'supported' AND r.started_at >= datetime('now', ?)
+           GROUP BY c.ticker HAVING times >= 2
+           ORDER BY best_score DESC""",
+        (f"-{window_days} days",),
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
 # --- holdings (Phase 2) ---
 
 def set_holding(conn, ticker: str, qty: float, cost_basis: float | None):

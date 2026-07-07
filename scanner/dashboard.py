@@ -86,6 +86,7 @@ TEMPLATE = """<!DOCTYPE html>
 </header>
 
 <div id="tab-candidates">
+  <div id="watchlist" style="display:none;margin:14px 0 0"></div>
   <div style="margin:16px 0 10px">
     <input id="q" placeholder="filter ticker / theme / thesis..." size="34">
     <select id="runsel"></select>
@@ -179,6 +180,7 @@ function render(data) {
       ? prev : withCands[withCands.length - 1].id;
   }
   renderCands();
+  renderWatchlist();
   renderRecur();
   renderRuns();
   document.getElementById("runinfo").textContent =
@@ -198,7 +200,7 @@ function renderCands() {
     return (x > y ? 1 : x < y ? -1 : 0) * sortDir; });
   document.querySelector("#cands tbody").innerHTML = rows.map(c => `
     <tr>
-      <td>${tickerLink(c.ticker)}
+      <td>${tickerLink(c.ticker)}${(DATA.watchlist || []).some(w => w.ticker === c.ticker) ? " ⭐" : ""}
         ${c.theme_status === "escalating" ? ' <span class="flag">escalating</span>'
           : c.is_new ? ' <span class="new">new</span>' : ''}</td>
       <td>${esc(c.company)}<br><span class="thesis">${esc(c.meta)}</span></td>
@@ -234,6 +236,15 @@ function renderRecur() {
       <td><span class="bar" style="width:${120 * r.runs / maxRuns}px"></span></td>
       <td>${r.best}</td><td class="thesis">${esc(r.latest_theme)}</td></tr>`).join("")
     : '<tr><td colspan="5" class="thesis">nothing recurring yet — needs 2+ scans</td></tr>';
+}
+
+function renderWatchlist() {
+  const el = document.getElementById("watchlist"), wl = DATA.watchlist || [];
+  el.style.display = wl.length ? "" : "none";
+  el.innerHTML = wl.length ? "⭐ <b>Conviction watchlist</b> " +
+    '<span class="sub">(judge-supported in 2+ recent runs)</span> — ' +
+    wl.map(w => `${tickerLink(w.ticker)} <span class="sub">${w.times}× · best ${w.best ?? "?"}` +
+                `</span>`).join(" · ") : "";
 }
 
 const STATUS_COLOR = {complete: "var(--green)", running: "var(--accent)",
@@ -494,10 +505,23 @@ def build_data(conn) -> dict:
         )
     ]
 
+    from . import db as _db
+    try:
+        from .config import load_config
+        window = load_config().get("watchlist", {}).get("window_days", 14)
+    except Exception:
+        window = 14
+    watchlist = [
+        {"ticker": w["ticker"], "times": w["times"], "best": w["best_score"],
+         "theme": w["latest_theme"], "last_seen": (w["last_seen"] or "")[:10]}
+        for w in _db.conviction_watchlist(conn, window)
+    ]
+
     return {
         "runs": runs,
         "candidates": candidates,
         "recurring": recurring,
+        "watchlist": watchlist,
         "generated": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
     }
 
