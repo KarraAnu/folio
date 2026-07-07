@@ -77,3 +77,15 @@ def test_send_email_smtp_flow(monkeypatch):
     (frm, to, payload) = smtp.sendmail.call_args[0]
     assert frm == "a@gmail.com" and to == ["phone@gmail.com"]
     assert "subj" in payload
+
+
+def test_app_password_spaces_stripped(monkeypatch):
+    # Google displays app passwords as "xxxx xxxx xxxx xxxx" — SMTP login needs
+    # them contiguous, so a value pasted with spaces must be normalized
+    monkeypatch.setenv("GMAIL_ADDRESS", "a@gmail.com")
+    monkeypatch.setenv("GMAIL_APP_PASSWORD", "abcd efgh ijkl mnop")
+    smtp = MagicMock()
+    with patch("smtplib.SMTP_SSL") as ctor:
+        ctor.return_value.__enter__.return_value = smtp
+        send_email("subj", "<p>hi</p>", progress=lambda *_: None)
+    smtp.login.assert_called_once_with("a@gmail.com", "abcdefghijklmnop")

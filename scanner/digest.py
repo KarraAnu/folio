@@ -22,7 +22,9 @@ _TD = "padding:6px 10px;border-bottom:1px solid #eee;font-size:14px"
 
 def _creds() -> tuple[str, str, str] | None:
     addr = os.environ.get("GMAIL_ADDRESS", "").strip()
-    pw = os.environ.get("GMAIL_APP_PASSWORD", "").strip()
+    # Google shows app passwords as "xxxx xxxx xxxx xxxx"; the spaces are only
+    # for readability — strip all whitespace so a pasted-with-spaces value works
+    pw = "".join(os.environ.get("GMAIL_APP_PASSWORD", "").split())
     if not addr or not pw:
         return None
     return addr, pw, os.environ.get("DIGEST_TO", "").strip() or addr
