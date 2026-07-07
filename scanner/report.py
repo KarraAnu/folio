@@ -104,6 +104,8 @@ def render(candidates: list[dict], run_id: int, recurring: set[str],
             lines.append(f"**Judge** ({badge}{prev}): {c.get('vet_note', '')}")
             if c.get("vet_numbers"):
                 lines.append("  — " + " · ".join(c["vet_numbers"]))
+            if c.get("vet_p_beat") is not None:
+                lines.append(f"  — P(beats SPY, 3m): {c['vet_p_beat']:.0%}")
             lines.append("")
         if c.get("flags"):
             lines.append("⚠️ " + " · ".join(c["flags"]))

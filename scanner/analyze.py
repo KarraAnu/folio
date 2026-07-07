@@ -106,6 +106,8 @@ def parse_claude_output(stdout: str) -> dict:
     if envelope.get("is_error"):
         msg = str(envelope.get("result", "unknown"))
         if any(m in msg.lower() for m in _QUOTA_MARKERS):
+            from .budget import record_quota_hit
+            record_quota_hit(msg)  # downstream stages skip during the cooloff
             raise ClaudeQuotaError(msg)
         raise RuntimeError(f"claude -p error: {msg}")
     text = envelope.get("result", "").strip()
@@ -197,6 +199,12 @@ def analyze(items: list[Item], cfg: dict, prior_themes: list[dict] | None = None
             "congress BUYING signal may seed a candidate even without a media item — cite "
             "the signal as the evidence. Social trending / mention counts alone are NOT "
             "ideas (that is crowding, not novelty); never create a candidate from those alone.\n")
+
+    from .budget import quota_block
+    block = quota_block(cfg)
+    if block:
+        progress(f"  analyze: {block}")
+        return []
 
     workers = min(max(1, cfg["analyze"].get("parallel_chunks", 3)), len(chunks)) or 1
     progress(f"@stage extract 0/{len(chunks)}")

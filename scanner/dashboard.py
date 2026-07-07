@@ -292,7 +292,9 @@ function renderCands() {
           ${c.vet_bear ? `<b>Bear:</b> ${esc(c.vet_bear)}<br>` : ""}
           <b>Judge ${
           {supported: "✅", mixed: "🟡", contradicted: "❌"}[c.vet_verdict]} ${esc(c.vet_verdict.toUpperCase())}:</b> ${esc(c.vet_note || "")}${
-          (c.vet_numbers || []).length ? " — " + esc(c.vet_numbers.join(" · ")) : ""}</div>` : ""}
+          (c.vet_numbers || []).length ? " — " + esc(c.vet_numbers.join(" · ")) : ""}
+          ${c.vet_p_beat != null ? `<br><b>P(beats SPY, 3m):</b> ${Math.round(c.vet_p_beat * 100)}%` : ""}
+          ${c.vet_model ? `<br><span class="sub">judged by ${esc(c.vet_model)} · prompt ${esc(c.vet_prompt_ver || "?")}</span>` : ""}</div>` : ""}
         ${(c.numbers || []).length ? `<div class="thesis"><b>Numbers:</b> ${esc(c.numbers.join(" · "))}</div>` : ""}
         ${c.flags.length ? `<div class="flag">⚠️ ${esc(c.flags.join(" · "))}</div>` : ""}
         ${(c.signals || []).length ? `<div class="thesis"><b>Signals:</b> ${esc(c.signals.join(" · "))}</div>` : ""}
@@ -482,7 +484,8 @@ function renderInsider(rows) {
         ${r.vet_bull ? `<div class="thesis"><b>Bull:</b> ${esc(r.vet_bull)}</div>` : ""}
         ${r.vet_bear ? `<div class="thesis"><b>Bear:</b> ${esc(r.vet_bear)}</div>` : ""}
         <div class="thesis"><b>Judge:</b> ${esc(r.vet_note || "")}${
-          (r.vet_numbers || []).length ? " — " + esc(r.vet_numbers.join(" · ")) : ""}</div>
+          (r.vet_numbers || []).length ? " — " + esc(r.vet_numbers.join(" · ")) : ""}${
+          r.vet_p_beat != null ? `<br><b>P(beats SPY, 3m):</b> ${Math.round(r.vet_p_beat * 100)}%` : ""}</div>
         <div class="sub">buyers: ${esc((r.buyers || []).join(", "))}</div>
       </details>` : '<span class="sub">not judged (below vet_top)</span>'}</td>
     </tr>`).join("")
@@ -650,6 +653,9 @@ def build_data(conn) -> dict:
             "vet_bull": d.get("vet_bull"),
             "vet_bear": d.get("vet_bear"),
             "vet_numbers": json.loads(d.get("vet_numbers") or "[]"),
+            "vet_p_beat": d.get("vet_p_beat"),
+            "vet_model": d.get("vet_model"),
+            "vet_prompt_ver": d.get("vet_prompt_ver"),
             "etf_peers": json.loads(d.get("etf_peers") or "[]"),
             "is_new": d["ticker"] not in seen_before,
         })

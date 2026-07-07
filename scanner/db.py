@@ -58,7 +58,10 @@ CREATE TABLE IF NOT EXISTS candidates (
     vet_note TEXT,                     -- the judge's synthesis
     vet_bull TEXT,                     -- strongest numbers-backed case for
     vet_bear TEXT,                     -- strongest numbers-backed case against
-    vet_numbers TEXT DEFAULT '[]'
+    vet_numbers TEXT DEFAULT '[]',
+    vet_model TEXT,                    -- which model judged (scores aren't comparable across)
+    vet_prompt_ver TEXT,               -- prompt hash — calibration must segment by this
+    vet_p_beat REAL                    -- judge's P(beats SPY over 3m), 0-1; Brier-scored later
 );
 CREATE TABLE IF NOT EXISTS term_stats (
     run_id INTEGER NOT NULL REFERENCES runs(id),
@@ -105,7 +108,8 @@ CREATE TABLE IF NOT EXISTS insider_candidates (
     details TEXT,
     flag_price REAL, flag_date TEXT,   -- outcome tracking (backtest joins later)
     vet_verdict TEXT, vet_score REAL, vet_note TEXT,
-    vet_bull TEXT, vet_bear TEXT, vet_numbers TEXT DEFAULT '[]'
+    vet_bull TEXT, vet_bear TEXT, vet_numbers TEXT DEFAULT '[]',
+    vet_model TEXT, vet_prompt_ver TEXT, vet_p_beat REAL
 );
 CREATE TABLE IF NOT EXISTS holding_evals (
     id INTEGER PRIMARY KEY,
@@ -115,7 +119,8 @@ CREATE TABLE IF NOT EXISTS holding_evals (
     score REAL,                   -- conviction 0-10
     bull TEXT, bear TEXT, note TEXT,
     numbers TEXT DEFAULT '[]',
-    catalysts TEXT DEFAULT '[]'
+    catalysts TEXT DEFAULT '[]',
+    model TEXT, prompt_ver TEXT   -- judgment provenance
 );
 """
 
@@ -189,6 +194,20 @@ def _migrate_add_columns(conn: sqlite3.Connection):
                      "THEN 'failed' ELSE 'complete' END")
     if "vet_note" not in rcols:
         conn.execute("ALTER TABLE runs ADD COLUMN vet_note TEXT")
+    # v5: judgment provenance + calibrated probability
+    if "vet_model" not in cols:
+        conn.execute("ALTER TABLE candidates ADD COLUMN vet_model TEXT")
+        conn.execute("ALTER TABLE candidates ADD COLUMN vet_prompt_ver TEXT")
+        conn.execute("ALTER TABLE candidates ADD COLUMN vet_p_beat REAL")
+    icols = {r[1] for r in conn.execute("PRAGMA table_info(insider_candidates)")}
+    if icols and "vet_model" not in icols:
+        conn.execute("ALTER TABLE insider_candidates ADD COLUMN vet_model TEXT")
+        conn.execute("ALTER TABLE insider_candidates ADD COLUMN vet_prompt_ver TEXT")
+        conn.execute("ALTER TABLE insider_candidates ADD COLUMN vet_p_beat REAL")
+    hcols = {r[1] for r in conn.execute("PRAGMA table_info(holding_evals)")}
+    if hcols and "model" not in hcols:
+        conn.execute("ALTER TABLE holding_evals ADD COLUMN model TEXT")
+        conn.execute("ALTER TABLE holding_evals ADD COLUMN prompt_ver TEXT")
     conn.commit()
 
 
@@ -274,8 +293,9 @@ def save_results(conn, run_id: int, candidates: list[dict]):
             """INSERT INTO candidates
                (run_id, theme_id, ticker, company, role, composite, evidence_urls,
                 enrichment, flags, flag_price, flag_date,
-                vet_verdict, vet_score, vet_note, vet_bull, vet_bear, vet_numbers)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                vet_verdict, vet_score, vet_note, vet_bull, vet_bear, vet_numbers,
+                vet_model, vet_prompt_ver, vet_p_beat)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (run_id, theme_ids[name], c["ticker"], c.get("company", ""),
              c.get("role", ""), c.get("composite"),
              json.dumps(c.get("evidence_urls", [])),
@@ -284,7 +304,8 @@ def save_results(conn, run_id: int, candidates: list[dict]):
              c.get("enrichment", {}).get("price"), now,
              c.get("vet_verdict"), c.get("vet_score"), c.get("vet_note"),
              c.get("vet_bull"), c.get("vet_bear"),
-             json.dumps(c.get("vet_numbers", []))),
+             json.dumps(c.get("vet_numbers", [])),
+             c.get("vet_model"), c.get("vet_prompt_ver"), c.get("vet_p_beat")),
         )
     conn.commit()
 
@@ -568,11 +589,13 @@ def get_holdings(conn) -> list[dict]:
 def save_holding_eval(conn, e: dict):
     conn.execute(
         """INSERT INTO holding_evals
-           (ticker, evaluated_at, action, score, bull, bear, note, numbers, catalysts)
-           VALUES (?,?,?,?,?,?,?,?,?)""",
+           (ticker, evaluated_at, action, score, bull, bear, note, numbers, catalysts,
+            model, prompt_ver)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
         (e["ticker"], datetime.now(timezone.utc).isoformat(), e.get("action"),
          e.get("score"), e.get("bull"), e.get("bear"), e.get("note"),
-         json.dumps(e.get("numbers", [])), json.dumps(e.get("catalysts", []))),
+         json.dumps(e.get("numbers", [])), json.dumps(e.get("catalysts", [])),
+         e.get("model"), e.get("prompt_ver")),
     )
     conn.commit()
 

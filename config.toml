@@ -41,6 +41,12 @@ enabled = true
 model = "opus"
 timeout_seconds = 900
 attempts = 2       # retries for transient failures (session-limit errors never retry)
+batch_size = 5     # candidates per judge call — small parallel batches isolate failures
+
+[budget]
+# after a hard Claude quota hit, downstream LLM stages skip (with a clear note)
+# instead of burning attempts, for this long:
+cooloff_minutes = 45
 
 [stock_assist]
 # deterministic numbers layer (github.com/KarraAnu/stock_assist, moved locally

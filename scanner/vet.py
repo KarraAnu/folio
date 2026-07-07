@@ -7,6 +7,7 @@ it launches the stock_assist MCP server for the duration of one `claude -p`
 call, restricted to a read-only vetting toolset, and returns a per-candidate
 verdict. See VETTING.md for the full process description.
 """
+import hashlib
 import json
 import os
 import sys
@@ -87,17 +88,28 @@ Process (be efficient with tool calls):
 
 Every number you cite must come from a tool result — never from memory.
 
+Also emit p_beat_spy_3m per candidate: YOUR probability (0-1) that the stock outperforms
+SPY over the next 3 months. This gets scored against realized returns — calibration beats
+confidence. A coin-flip belief is 0.5; do not inflate to match an exciting story.
+
 Respond with ONLY a JSON object, no markdown fences, matching:
 {"vettings": [{"ticker": str,
 "bull": str (1-2 sentences, the strongest numbers-backed case FOR),
 "bear": str (1-2 sentences, the strongest numbers-backed case AGAINST),
 "verdict": "supported"|"mixed"|"contradicted",
 "score": number (0-10, the final ranking conviction),
+"p_beat_spy_3m": number (0-1, calibrated probability of beating SPY over 3 months),
 "note": str (the judge's 1-2 sentence synthesis: what decided it),
 "key_numbers": [str, ...] (2-4 short "metric: value" strings)}]}
 
 CANDIDATES:
 """
+
+
+def prompt_version(prompt: str) -> str:
+    """Stable short hash — judgments from different prompt versions are
+    different instruments; calibration must segment by this."""
+    return hashlib.sha256(prompt.encode()).hexdigest()[:8]
 
 
 def _mcp_config(sa_path: Path) -> dict:
@@ -135,6 +147,11 @@ def vet_candidates(candidates: list[dict], cfg: dict, progress=print,
     if not (sa_path / "server.py").exists():
         progress(f"  vet: no server.py at {sa_path} — skipping vetting pass")
         return f"skipped: stock_assist server.py not found at {sa_path} — check [stock_assist].path"
+    from .budget import quota_block
+    block = quota_block(cfg)
+    if block:
+        progress(f"  vet: {block}")
+        return f"skipped: {block}"
 
     prior = prior or {}
     brief = [
@@ -163,17 +180,19 @@ def vet_candidates(candidates: list[dict], cfg: dict, progress=print,
         }
         for c in candidates
     ]
-    result, note = _run_vet(VET_PROMPT, brief, VET_TOOLS, cfg, sa_path,
-                            label=f"{len(brief)} candidates", progress=progress,
-                            cancel=cancel)
-    if result is None:
-        return note
+    vettings, note = _run_vet_batched(VET_PROMPT, brief, VET_TOOLS, cfg, sa_path,
+                                      label="candidates", key="vettings",
+                                      progress=progress, cancel=cancel)
+    if not vettings:
+        return f"failed: {note}" if note != "ok" else "failed: judge returned nothing"
 
     by_ticker = {}
-    for v in result.get("vettings", []):
+    for v in vettings:
         t = str(v.get("ticker", "")).upper()
         if t and v.get("verdict") in ("supported", "mixed", "contradicted"):
             by_ticker[t] = v
+    model = vcfg.get("model") or "default"
+    pv = prompt_version(VET_PROMPT)
     hit = 0
     for c in candidates:
         v = by_ticker.get(c["ticker"])
@@ -184,12 +203,67 @@ def vet_candidates(candidates: list[dict], cfg: dict, progress=print,
         c["vet_bull"] = v.get("bull", "")
         c["vet_bear"] = v.get("bear", "")
         c["vet_numbers"] = v.get("key_numbers", [])
+        c["vet_model"] = model
+        c["vet_prompt_ver"] = pv
         score = v.get("score")
         if isinstance(score, (int, float)):
             c["vet_score"] = round(max(0.0, min(10.0, float(score))), 1)
+        p = v.get("p_beat_spy_3m")
+        if isinstance(p, (int, float)) and 0 <= p <= 1:
+            c["vet_p_beat"] = round(float(p), 2)
         hit += 1
     progress(f"  vet: verdicts for {hit}/{len(candidates)} candidates")
-    return f"ok: verdicts for {hit}/{len(candidates)}"
+    suffix = f" ({note})" if note != "ok" else ""
+    return f"ok: verdicts for {hit}/{len(candidates)}{suffix}"
+
+
+def _run_vet_batched(prompt: str, briefs: list[dict], tools: list[str], cfg: dict,
+                     sa_path, label: str, key: str, progress=print,
+                     cancel: CancelToken | None = None) -> tuple[list, str]:
+    """Split the judgment across small parallel claude calls.
+
+    The monolithic single call was the system's biggest single point of failure
+    (one transient error wiped every verdict, three times). Batches of
+    [vet].batch_size isolate failures to a few names and run in parallel, so
+    total wall time stays flat. Returns (items, note)."""
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
+    vcfg = cfg.get("vet", {})
+    bs = max(1, vcfg.get("batch_size", 5))
+    batches = [briefs[i:i + bs] for i in range(0, len(briefs), bs)]
+    if len(batches) == 1:
+        result, note = _run_vet(prompt, briefs, tools, cfg, sa_path, label,
+                                progress, cancel)
+        return (result or {}).get(key, []), ("ok" if result is not None else note)
+
+    progress(f"  vet: {len(briefs)} {label} in {len(batches)} batches of ≤{bs} "
+             f"(parallel)")
+    items: list = []
+    fail_notes: list[str] = []
+    done = 0
+    with ThreadPoolExecutor(max_workers=min(3, len(batches))) as pool:
+        futures = {pool.submit(_run_vet, prompt, b, tools, cfg, sa_path,
+                               f"{label} batch {n}/{len(batches)}", progress,
+                               cancel): n
+                   for n, b in enumerate(batches, 1)}
+        try:
+            for fut in as_completed(futures):
+                result, note = fut.result()  # ScanAborted propagates
+                if result is None:
+                    fail_notes.append(note)
+                else:
+                    items.extend(result.get(key, []))
+                    done += 1
+        except ScanAborted:
+            for f in futures:
+                f.cancel()
+            raise
+    if done == len(batches):
+        return items, "ok"
+    note = (f"{len(batches) - done}/{len(batches)} batches failed "
+            f"({fail_notes[0] if fail_notes else '?'})")
+    progress(f"  vet: {note}")
+    return items, note
 
 
 def _run_vet(prompt: str, brief: list[dict], tools: list[str], cfg: dict,
@@ -299,21 +373,28 @@ def vet_holdings(briefs: list[dict], cash: float, book: dict, cfg: dict,
     if not (sa_path / "server.py").exists():
         progress("  holdings: stock_assist server.py not found — cannot evaluate")
         return []
+    from .budget import quota_block
+    block = quota_block(cfg)
+    if block:
+        progress(f"  holdings: {block}")
+        return []
 
     header = {"cash_available_usd": round(cash, 2),
               "book": {k: book.get(k) for k in
                        ("concentration", "sector_weights", "distress_census",
                         "earnings_within_14d") if k in book}}
     prompt = HOLDINGS_PROMPT + json.dumps(header, indent=1) + "\n\nHOLDINGS:\n"
-    result, _note = _run_vet(prompt, briefs, HOLDINGS_TOOLS, cfg, sa_path,
-                             label=f"{len(briefs)} holdings", progress=progress,
-                             cancel=cancel)
-    if result is None:
+    evals, _note = _run_vet_batched(prompt, briefs, HOLDINGS_TOOLS, cfg, sa_path,
+                                    label="holdings", key="evals",
+                                    progress=progress, cancel=cancel)
+    if not evals:
         return []
 
     by_ticker = {b["ticker"]: b for b in briefs}
+    model = vcfg.get("model") or "default"
+    pv = prompt_version(HOLDINGS_PROMPT)
     out = []
-    for e in result.get("evals", []):
+    for e in evals:
         t = str(e.get("ticker", "")).upper()
         if t not in by_ticker or e.get("action") not in ("hold", "add", "trim"):
             continue
@@ -328,6 +409,8 @@ def vet_holdings(briefs: list[dict], cash: float, book: dict, cfg: dict,
             "note": e.get("note", ""),
             "numbers": e.get("key_numbers", []),
             "catalysts": by_ticker[t].get("recent_catalysts", []),
+            "model": model,
+            "prompt_ver": pv,
         })
     progress(f"  holdings: {len(out)}/{len(briefs)} evaluated")
     return out

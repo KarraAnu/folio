@@ -20,7 +20,7 @@ from pathlib import Path
 from . import db
 from .cancel import CancelToken
 from .sources import fmp
-from .vet import VET_TOOLS, _run_vet
+from .vet import VET_TOOLS, _run_vet, prompt_version
 
 INSIDER_PROMPT = """You are evaluating stocks that surfaced for ONE reason: insiders or
 members of Congress have recently been BUYING them. No media thesis exists. The question
@@ -48,9 +48,13 @@ Verdict + score (same anchors as media vetting, so cohorts stay comparable):
 - "contradicted": the numbers say the buying doesn't make it a buy today
 - score 0-10: risk-adjusted conviction (supported ≈ 7-10, mixed ≈ 4-7, contradicted ≈ 0-4)
 
+Also emit p_beat_spy_3m per ticker: your calibrated probability (0-1) of beating SPY over
+3 months — scored against realized returns, so calibration beats confidence.
+
 Respond with ONLY a JSON object, no markdown fences, matching:
 {"vettings": [{"ticker": str, "bull": str, "bear": str,
 "verdict": "supported"|"mixed"|"contradicted", "score": number,
+"p_beat_spy_3m": number (0-1),
 "note": str (what decided it), "key_numbers": [str, ...]}]}
 
 INSIDER CANDIDATES:
@@ -215,6 +219,11 @@ def _vet_top(conn, batch_id: int, rows: list[dict], cfg: dict,
     if not (sa_path / "server.py").exists():
         progress(f"insider: no server.py at {sa_path} — deterministic ranking only")
         return 0
+    from .budget import quota_block
+    block = quota_block(cfg)
+    if block:
+        progress(f"insider: {block} — deterministic ranking only")
+        return 0
 
     top = rows[: cfg.get("insider", {}).get("vet_top", 5)]
     brief = [{k: r[k] for k in ("ticker", "source", "buyers", "dollars",
@@ -227,6 +236,8 @@ def _vet_top(conn, batch_id: int, rows: list[dict], cfg: dict,
         return 0
 
     import httpx
+    model = vcfg.get("model") or "default"
+    pv = prompt_version(INSIDER_PROMPT)
     hit = 0
     with httpx.Client(timeout=20) as client:
         for v in result.get("vettings", []):
@@ -235,6 +246,7 @@ def _vet_top(conn, batch_id: int, rows: list[dict], cfg: dict,
                     v.get("verdict") not in ("supported", "mixed", "contradicted"):
                 continue
             score = v.get("score")
+            p = v.get("p_beat_spy_3m")
             info = fmp.enrich_ticker(client, t) or {}
             db.update_insider_vet(conn, batch_id, t, {
                 "vet_verdict": v["verdict"],
@@ -244,6 +256,10 @@ def _vet_top(conn, batch_id: int, rows: list[dict], cfg: dict,
                 "vet_bull": v.get("bull", ""),
                 "vet_bear": v.get("bear", ""),
                 "vet_numbers": json.dumps(v.get("key_numbers", [])),
+                "vet_model": model,
+                "vet_prompt_ver": pv,
+                "vet_p_beat": round(float(p), 2)
+                              if isinstance(p, (int, float)) and 0 <= p <= 1 else None,
                 "flag_price": info.get("price"),
             })
             hit += 1
