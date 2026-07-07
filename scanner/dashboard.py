@@ -16,45 +16,61 @@ TEMPLATE = """<!DOCTYPE html>
 <meta charset="utf-8">
 <title>Media Stock Scanner</title>
 <style>
-  :root { --bg:#11151c; --panel:#1a212c; --text:#dde4ee; --dim:#8b96a8;
-          --accent:#5eb0ff; --green:#4ade80; --amber:#fbbf24; --red:#f87171; }
+  :root { --bg:#11151c; --panel:#1a212c; --panel2:#0c1017; --text:#dde4ee;
+          --dim:#8b96a8; --line:#232c3a; --line2:#2b3546; --accent:#5eb0ff;
+          --oninvert:#08121f; --green:#4ade80; --amber:#fbbf24; --red:#f87171;
+          --zebra:rgba(255,255,255,.02); --hover:#202938; }
+  @media (prefers-color-scheme: light) {
+    :root { --bg:#f6f8fa; --panel:#ffffff; --panel2:#eef1f5; --text:#1f2937;
+            --dim:#6b7280; --line:#e2e6ec; --line2:#d4dae2; --accent:#2563eb;
+            --oninvert:#ffffff; --green:#15803d; --amber:#b45309; --red:#dc2626;
+            --zebra:rgba(0,0,0,.02); --hover:#eef4ff; }
+  }
   body { background:var(--bg); color:var(--text); font:14px/1.5 -apple-system,
          "Segoe UI", sans-serif; margin:0; padding:0 32px 32px; }
-  header { position:sticky; top:0; background:var(--bg); padding:16px 0 10px;
-           border-bottom:1px solid #232c3a; z-index:5; }
+  header { position:sticky; top:0; background:var(--bg); padding:14px 0 0;
+           border-bottom:1px solid var(--line); z-index:5; }
   .barrow { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
   h1 { font-size:19px; margin:0; flex:0 0 auto; }
-  h2 { font-size:15px; color:var(--dim); margin:28px 0 10px; text-transform:uppercase;
+  h2 { font-size:14px; color:var(--dim); margin:30px 0 10px; text-transform:uppercase;
        letter-spacing:.08em; }
   .sub { color:var(--dim); font-size:12px; }
-  button { background:var(--accent); color:#08121f; border:none; border-radius:6px;
-           padding:7px 14px; font-size:13px; font-weight:600; cursor:pointer; }
-  button.ghost { background:var(--panel); color:var(--text); border:1px solid #2b3546; }
+  button { background:var(--accent); color:var(--oninvert); border:none; border-radius:6px;
+           padding:7px 14px; font-size:13px; font-weight:600; cursor:pointer;
+           transition:filter .15s; }
+  button:hover:not(:disabled) { filter:brightness(1.12); }
+  button.ghost { background:var(--panel); color:var(--text); border:1px solid var(--line2); }
+  button.danger { background:var(--red); color:var(--oninvert); }
   button:disabled { opacity:.5; cursor:default; }
-  input, select { background:var(--panel); color:var(--text); border:1px solid #2b3546;
+  input, select { background:var(--panel); color:var(--text); border:1px solid var(--line2);
         border-radius:6px; padding:6px 10px; font-size:13px; }
-  #log { display:none; background:#0c1017; border:1px solid #232c3a; border-radius:6px;
+  input:focus, select:focus { outline:1px solid var(--accent); }
+  #logwrap { margin:8px 0 0; }
+  #logwrap summary { color:var(--dim); font-size:11px; cursor:pointer; user-select:none; }
+  #log { background:var(--panel2); border:1px solid var(--line); border-radius:6px;
          font:11px/1.5 ui-monospace,monospace; color:var(--dim); padding:8px 10px;
-         margin-top:10px; max-height:140px; overflow:auto; white-space:pre-wrap; }
+         margin-top:6px; max-height:160px; overflow:auto; white-space:pre-wrap; }
   #stages { display:none; gap:6px; margin-top:8px; align-items:center; flex-wrap:wrap; }
   .stg { font-size:11px; color:var(--dim); padding:3px 9px; border-radius:10px;
-         background:var(--panel); border:1px solid #2b3546; white-space:nowrap; }
-  .stg.active { color:#08121f; background:var(--accent); border-color:var(--accent);
+         background:var(--panel); border:1px solid var(--line2); white-space:nowrap; }
+  .stg.active { color:var(--oninvert); background:var(--accent); border-color:var(--accent);
                 font-weight:600; animation:pulse 1.2s ease-in-out infinite; }
-  .stg.done { color:var(--green); border-color:#2f5741; }
+  .stg.done { color:var(--green); border-color:var(--green); opacity:.75; }
   @keyframes pulse { 50% { opacity:.55; } }
-  button.danger { background:var(--red); color:#1a0808; }
-  .tabs { display:flex; gap:4px; margin-top:12px; }
-  .tab { padding:6px 12px; border-radius:6px 6px 0 0; color:var(--dim); cursor:pointer;
-         font-size:13px; }
-  .tab.active { color:var(--text); background:var(--panel); }
+  .tabs { display:flex; gap:4px; margin-top:10px; }
+  .tab { padding:7px 14px; border-radius:8px 8px 0 0; color:var(--dim); cursor:pointer;
+         font-size:13px; border:1px solid transparent; border-bottom:none; }
+  .tab:hover { color:var(--text); }
+  .tab.active { color:var(--text); background:var(--panel); border-color:var(--line);
+                font-weight:600; }
   table { border-collapse:collapse; width:100%; background:var(--panel);
-          border-radius:8px; overflow:hidden; }
-  th, td { text-align:left; padding:8px 12px; border-bottom:1px solid #232c3a;
+          border-radius:8px; overflow:hidden; border:1px solid var(--line); }
+  th, td { text-align:left; padding:8px 12px; border-bottom:1px solid var(--line);
            vertical-align:top; }
   th { color:var(--dim); font-weight:600; cursor:pointer; user-select:none;
-       white-space:nowrap; }
-  tr:hover td { background:#202938; }
+       white-space:nowrap; background:var(--panel2); }
+  tbody tr:nth-child(even) td { background:var(--zebra); }
+  tbody tr:hover td { background:var(--hover); }
   a.tick { font-weight:700; color:var(--accent); white-space:nowrap; text-decoration:none; }
   a.tick:hover { text-decoration:underline; }
   .score { font-weight:700; }
@@ -65,7 +81,13 @@ TEMPLATE = """<!DOCTYPE html>
          border-radius:3px; margin-right:8px; vertical-align:middle; }
   a { color:var(--accent); text-decoration:none; }
   details summary { cursor:pointer; color:var(--accent); font-size:12px; }
+  td details[open] { background:var(--panel2); border:1px solid var(--line);
+                     border-radius:8px; padding:8px 10px; margin:2px 0; }
+  td details[open] > div { margin:5px 0; }
   .evidence a { display:block; font-size:12px; color:var(--dim); }
+  #watchlist { background:var(--panel); border:1px solid var(--line); border-radius:8px;
+               padding:10px 14px; font-size:14px; }
+  .empty { color:var(--dim); font-size:13px; padding:14px; }
 </style>
 </head>
 <body>
@@ -78,7 +100,9 @@ TEMPLATE = """<!DOCTYPE html>
     <span class="sub" id="runinfo"></span>
   </div>
   <div id="stages"></div>
-  <div id="log"></div>
+  <details id="logwrap" style="display:none"><summary>scan log</summary>
+    <div id="log"></div>
+  </details>
   <div class="tabs">
     <div class="tab active" data-tab="candidates">Candidates</div>
     <div class="tab" data-tab="holdings">Holdings</div>
@@ -198,6 +222,12 @@ function renderCands() {
     (c.ticker + " " + c.company + " " + c.theme + " " + c.thesis).toLowerCase().includes(q));
   rows.sort((a,b) => { const x = sortVal(a,sortKey), y = sortVal(b,sortKey);
     return (x > y ? 1 : x < y ? -1 : 0) * sortDir; });
+  if (!rows.length) {
+    document.querySelector("#cands tbody").innerHTML =
+      `<tr><td colspan="10" class="empty">${q ? "nothing matches the filter" :
+        "no candidates yet — hit Run scan"}</td></tr>`;
+    return;
+  }
   document.querySelector("#cands tbody").innerHTML = rows.map(c => `
     <tr>
       <td>${tickerLink(c.ticker)}${(DATA.watchlist || []).some(w => w.ticker === c.ticker) ? " ⭐" : ""}
@@ -268,9 +298,10 @@ document.querySelectorAll("#cands th[data-k]").forEach(th =>
 
 // ---- app controls (only functional in the pywebview window) ----
 const runbtn = document.getElementById("runbtn"), logEl = document.getElementById("log");
-const abortbtn = document.getElementById("abortbtn");
+const abortbtn = document.getElementById("abortbtn"), logwrap = document.getElementById("logwrap");
 function appendLog(line) {              // called from Python during a scan
-  logEl.style.display = "block";
+  logwrap.style.display = "block";
+  if (!logEl.textContent) logwrap.open = true;  // auto-open on first line only
   logEl.textContent += line + "\\n";
   logEl.scrollTop = logEl.scrollHeight;
 }
@@ -316,7 +347,7 @@ async function abortRun() {
 function setRunning(b) { runbtn.disabled = b; runbtn.textContent = b ? "Scanning…" : "Run scan"; }
 async function runScan() {
   if (!window.pywebview) { alert("Run scan works in the desktop app (uv run scanner app)."); return; }
-  setRunning(true); logEl.textContent = ""; logEl.style.display = "block";
+  setRunning(true); logEl.textContent = ""; logwrap.style.display = "block";
   startProgress(); setStage("sources");
   try { await pywebview.api.run_scan(); }
   catch (e) { appendLog("error: " + e); setRunning(false); stopProgress(); }
@@ -408,7 +439,7 @@ const evalbtn = document.getElementById("evalbtn");
 async function evaluateHoldings() {
   if (!window.pywebview) { alert("Evaluate works in the desktop app."); return; }
   evalbtn.disabled = true; evalbtn.textContent = "Evaluating…";
-  logEl.textContent = ""; logEl.style.display = "block";
+  logEl.textContent = ""; logwrap.style.display = "block";
   startProgress(); setStage("news");
   try { await pywebview.api.evaluate_holdings(); }
   catch (e) { appendLog("error: " + e); evalbtn.disabled = false;
