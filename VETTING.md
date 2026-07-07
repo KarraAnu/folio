@@ -74,7 +74,15 @@ the backtest can score it.
    the vetting prompt itself needs iteration.
 4. **Degradation over failure.** If the MCP server, a tool, or the vet call fails,
    the scan completes without verdicts and says so — a scan with numbers but no
-   vetting beats no scan.
+   vetting beats no scan. The judgment runs in small parallel batches
+   (`[vet].batch_size`), so one transient failure costs a few names, not the run,
+   and the run records WHY verdicts are missing (`runs.vet_note`).
+5. **Judgments carry provenance and a probability.** Every verdict is stamped with
+   the model + a prompt hash (scores from different prompt versions are different
+   instruments — calibration segments by stamp), and the judge also emits
+   `p_beat_spy_3m`, a calibrated 0-1 probability that is Brier-scored against
+   realized returns. Judgment memory feeds the judge its own prior verdict per
+   repeat ticker — reasoning is reusable, its numbers never are.
 
 ## Knobs (`config.toml`)
 
