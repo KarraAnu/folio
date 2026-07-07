@@ -88,6 +88,21 @@ TEMPLATE = """<!DOCTYPE html>
   #watchlist { background:var(--panel); border:1px solid var(--line); border-radius:8px;
                padding:10px 14px; font-size:14px; }
   .empty { color:var(--dim); font-size:13px; padding:14px; }
+  a.doss { font-size:11px; color:var(--dim); text-decoration:none; margin-left:4px;
+           border:1px solid var(--line2); border-radius:4px; padding:0 4px; }
+  a.doss:hover { color:var(--accent); border-color:var(--accent); }
+  #dossier-overlay { display:none; position:fixed; inset:0; background:rgba(0,0,0,.55);
+                     z-index:50; }
+  #dossier-box { position:fixed; top:6vh; left:50%; transform:translateX(-50%);
+                 width:min(760px, 92vw); max-height:84vh; overflow:auto; z-index:51;
+                 background:var(--bg); border:1px solid var(--line2); border-radius:12px;
+                 padding:18px 22px; box-shadow:0 12px 40px rgba(0,0,0,.5); }
+  #dossier-box h3 { margin:16px 0 6px; font-size:13px; color:var(--dim);
+                    text-transform:uppercase; letter-spacing:.06em; }
+  .dj { border-left:3px solid var(--line2); padding:4px 10px; margin:6px 0; }
+  .dj.supported { border-color:var(--green); }
+  .dj.mixed { border-color:var(--amber); }
+  .dj.contradicted { border-color:var(--red); }
 </style>
 </head>
 <body>
@@ -206,6 +221,10 @@ TEMPLATE = """<!DOCTYPE html>
   </div>
 </div>
 
+<div id="dossier-overlay" onclick="closeDossier()">
+  <div id="dossier-box" onclick="event.stopPropagation()"></div>
+</div>
+
 <script>
 const BAKED = __DATA__;              // null in the app (fetch live), data in static export
 const APP = !!window.pywebview || BAKED === null;
@@ -230,6 +249,66 @@ function tickerLink(t) {
   const u = yahoo(t);
   return `<a class="tick" href="${u}" target="_blank" onclick="return openUrl('${u}')">${esc(t)}</a>`;
 }
+// ticker + dossier affordance — the entity-centric history view (app only)
+function tickerCell(t) {
+  return tickerLink(t) + (window.pywebview
+    ? ` <a class="doss" href="#" title="full history: judgments, signals, insider activity"
+         onclick="openDossier('${esc(t)}');return false">≡</a>` : "");
+}
+
+// ---- ticker dossier modal ----
+async function openDossier(t) {
+  if (!window.pywebview) return;
+  const box = document.getElementById("dossier-box");
+  document.getElementById("dossier-overlay").style.display = "block";
+  box.innerHTML = `<span class="sub">loading ${esc(t)}…</span>`;
+  let d;
+  try { d = await pywebview.api.get_dossier(t); }
+  catch (e) { box.innerHTML = `<span class="flag">failed to load: ${esc(e)}</span>`; return; }
+  const fmtP = v => v == null ? "" : ` · P(beat SPY 3m) ${Math.round(v * 100)}%`;
+  const apps = (d.appearances || []).map(a => `
+    <div class="dj ${a.vet_verdict || ""}">
+      <b>run ${a.run_id}</b> <span class="sub">${esc(a.date)}</span> —
+      ${a.vet_verdict ? `${VERDICT_BADGE[a.vet_verdict]} ${esc(a.vet_verdict)}
+        <b>${a.vet_score ?? "?"}</b>${fmtP(a.vet_p_beat)}` : `<span class="sub">not judged</span>`}
+      · <span class="sub">media ${a.composite ?? "?"}</span>
+      <div class="thesis">${esc(a.theme || "")}</div>
+      ${a.vet_note ? `<div class="thesis">${esc(a.vet_note)}</div>` : ""}
+      <div class="sub">${a.flag_price ? `flagged @ $${a.flag_price}` : ""}
+        ${["ret_2w","ret_1m","ret_3m"].some(k => a[k] != null)
+          ? ` · returns: ${["ret_2w","ret_1m","ret_3m"].map(k =>
+              a[k] != null ? `${k.slice(4)} ${a[k] > 0 ? "+" : ""}${a[k].toFixed(1)}%` : "").filter(Boolean).join(" / ")}` : ""}
+        ${a.judged_by ? ` · ${esc(a.judged_by)}` : ""}</div>
+    </div>`).join("") || '<span class="sub">never a media candidate</span>';
+  box.innerHTML = `
+    <div class="barrow">
+      <h1 style="font-size:22px">${tickerLink(d.ticker)}${d.watchlisted ? " ⭐" : ""}</h1>
+      <span class="sub">${esc(d.company || "")}</span>
+      <span style="flex:1"></span>
+      <button class="ghost" onclick="closeDossier()">✕ close</button>
+    </div>
+    <div class="sub" style="margin-top:4px">seen in ${d.times_seen} run(s)
+      ${d.trajectory.length ? ` · judge trajectory: <b>${d.trajectory.join(" → ")}</b>` : ""}
+      ${d.best_score != null ? ` · best ${d.best_score}` : ""}</div>
+    ${d.holding ? `<h3>Your position</h3>
+      <div class="thesis">qty ${d.holding.qty} · cost $${d.holding.cost_basis ?? "?"}
+      ${d.holding.latest_eval ? ` — latest call: <b>${esc(d.holding.latest_eval.action || "")}</b>
+        (${d.holding.latest_eval.score ?? "?"}) ${esc(d.holding.latest_eval.note || "")}
+        <span class="sub">${esc(d.holding.latest_eval.evaluated_at || "")}</span>` : ""}</div>` : ""}
+    <h3>Judgments (${(d.appearances || []).length})</h3>
+    ${apps}
+    ${(d.insider || []).length ? `<h3>Insider / congress activity</h3>` +
+      d.insider.map(i => `<div class="thesis">${esc(i.fetched_at)} [${esc(i.source)}]
+        ${esc(i.details || "")}${i.vet_verdict ? ` — judged ${VERDICT_BADGE[i.vet_verdict]}
+        ${i.vet_score ?? ""}: ${esc(i.vet_note || "")}` : ""}</div>`).join("") : ""}
+    ${(d.signals || []).length ? `<h3>Signals</h3>` +
+      d.signals.map(s => `<div class="thesis"><span class="sub">run ${s.run_id}</span>
+        [${esc(s.source)}] ${esc(s.signal)}</div>`).join("") : ""}
+    ${(d.mentions || []).length ? `<h3>Media mentions</h3><div class="sub">${
+      d.mentions.map(m => `run ${m.run_id}: ${m.doc_count}`).join(" · ")}</div>` : ""}`;
+}
+function closeDossier() { document.getElementById("dossier-overlay").style.display = "none"; }
+document.addEventListener("keydown", e => { if (e.key === "Escape") closeDossier(); });
 
 function render(data) {
   DATA = data;
@@ -274,7 +353,7 @@ function renderCands() {
   }
   document.querySelector("#cands tbody").innerHTML = rows.map(c => `
     <tr>
-      <td>${tickerLink(c.ticker)}${(DATA.watchlist || []).some(w => w.ticker === c.ticker) ? " ⭐" : ""}
+      <td>${tickerCell(c.ticker)}${(DATA.watchlist || []).some(w => w.ticker === c.ticker) ? " ⭐" : ""}
         ${c.theme_status === "escalating" ? ' <span class="flag">escalating</span>'
           : c.is_new ? ' <span class="new">new</span>' : ''}</td>
       <td>${esc(c.company)}<br><span class="thesis">${esc(c.meta)}</span></td>
@@ -328,7 +407,7 @@ function renderLeaderboard() {
   document.querySelector("#lb tbody").innerHTML = rows.length ? rows.map(d => {
     const stale = (d.latest_date || "") < weekAgo;
     return `<tr>
-      <td>${tickerLink(d.ticker)}${(DATA.watchlist || []).some(w => w.ticker === d.ticker) ? " ⭐" : ""}</td>
+      <td>${tickerCell(d.ticker)}${(DATA.watchlist || []).some(w => w.ticker === d.ticker) ? " ⭐" : ""}</td>
       <td class="score" ${stale ? 'style="opacity:.45" title="judged over a week ago"' : ""}>
         ${d.latest_score ?? "—"} <span class="sub">${esc(d.latest_date || "")}</span></td>
       <td>${d.latest_verdict ? (VERDICT_BADGE[d.latest_verdict] + " " + d.latest_verdict) : "—"}</td>
@@ -471,7 +550,7 @@ async function loadInsider() {
 function renderInsider(rows) {
   document.querySelector("#ins tbody").innerHTML = rows.length ? rows.map(r => `
     <tr>
-      <td>${tickerLink(r.ticker)}</td>
+      <td>${tickerCell(r.ticker)}</td>
       <td>${r.source === "insider" ? "🏢 insider" : "🏛️ congress"}</td>
       <td class="thesis">${esc(r.details || "")}</td>
       <td>${r.disclosure_lag_days != null
@@ -533,7 +612,7 @@ function renderHoldings() {
     const badge = e && ACTION[e.action]
       ? `<b style="color:${ACTION[e.action][1]}">${ACTION[e.action][0]}</b>` : "—";
     return `<tr>
-      <td>${tickerLink(h.ticker)}</td>
+      <td>${tickerCell(h.ticker)}</td>
       <td>${h.qty}</td><td>${h.cost_basis ?? ""}</td>
       <td>${badge}</td>
       <td class="score">${e && e.score != null ? e.score : ""}</td>

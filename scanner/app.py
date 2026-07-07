@@ -113,6 +113,15 @@ class Api:
             if self._window:
                 self._window.evaluate_js(f"holdingsDone({json.dumps(ok)})")
 
+    def get_dossier(self, ticker):
+        """Everything known about one ticker, cross-run (v5 entity view)."""
+        from .dossier import build_dossier
+        conn = db.connect()
+        try:
+            return build_dossier(conn, ticker)
+        finally:
+            conn.close()
+
     # --- insider channel (v4) ---
     def get_insider(self):
         conn = db.connect()

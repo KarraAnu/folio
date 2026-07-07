@@ -52,3 +52,37 @@ def test_leaderboard_aggregates(tmp_path, monkeypatch):
     # vetted tickers rank above never-vetted ones
     order = [d["ticker"] for d in sdb.leaderboard(conn)]
     assert order.index("MU") < order.index("SOLO")
+
+
+def test_dossier_assembles_cross_run_view(tmp_path, monkeypatch):
+    from scanner.dossier import build_dossier
+    conn = _conn(tmp_path, monkeypatch)
+    r1, r2 = sdb.start_run(conn), sdb.start_run(conn)
+    sdb.save_results(conn, r1, [{"ticker": "MU", "company": "Micron", "theme": "t1",
+                                 "thesis": "th", "composite": 6.0,
+                                 "vet_verdict": "mixed", "vet_score": 5.5}])
+    sdb.save_results(conn, r2, [{"ticker": "MU", "company": "Micron", "theme": "t2",
+                                 "thesis": "th", "composite": 7.0,
+                                 "vet_verdict": "supported", "vet_score": 7.0,
+                                 "vet_p_beat": 0.65, "vet_model": "opus",
+                                 "vet_prompt_ver": "abcd1234"}])
+    sdb.save_ticker_signals(conn, r2, [{"ticker": "MU", "source": "apewisdom",
+                                        "signal": "reddit 542", "strength": 0.8}])
+    sdb.set_holding(conn, "MU", 2.0, 1800.0)
+
+    d = build_dossier(conn, "mu")           # case-insensitive
+    assert d["ticker"] == "MU" and d["company"] == "Micron"
+    assert d["times_seen"] == 2
+    assert d["trajectory"] == [5.5, 7.0]    # oldest -> newest
+    assert d["appearances"][0]["run_id"] == r2   # newest first
+    assert d["appearances"][0]["vet_p_beat"] == 0.65
+    assert d["appearances"][0]["judged_by"] == "opus/abcd1234"
+    assert d["signals"][0]["signal"] == "reddit 542"
+    assert d["holding"]["qty"] == 2.0
+
+
+def test_dossier_unknown_ticker_is_empty(tmp_path, monkeypatch):
+    from scanner.dossier import build_dossier
+    conn = _conn(tmp_path, monkeypatch)
+    d = build_dossier(conn, "NOPE")
+    assert d["times_seen"] == 0 and d["appearances"] == [] and d["holding"] is None
