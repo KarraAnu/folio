@@ -1,10 +1,16 @@
 """The scan pipeline, extracted so both the CLI and the desktop app can run it
 and stream progress. `progress` is a callback taking one string per step
 (the CLI passes click.echo; the app pushes each line into the window).
+Lines starting with "@stage " are machine hints for the app's progress strip.
+
+`cancel` is an optional CancelToken: checked between stages, and live claude -p
+subprocesses register with it so Abort kills them mid-call.
 """
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 
 from . import db
+from .cancel import CancelToken, ScanAborted
 from .sources import fmp, hackernews, reddit, rss
 
 SOURCES = {
@@ -16,22 +22,53 @@ SOURCES = {
 
 
 def run_scan(cfg: dict, conn, progress: Callable[[str], None] = print,
-             dry_run: bool = False) -> int | None:
+             dry_run: bool = False, cancel: CancelToken | None = None) -> int | None:
     """Full pipeline: ingest -> prefilter -> analyze -> enrich -> numbers -> vet
-    -> persist -> report/dashboard. Returns the run_id (None for a dry run)."""
-    from .prefilter import shortlist, spiking_terms, term_doc_counts
-
+    -> persist -> report/dashboard. Returns the run_id (None for a dry run/abort)."""
     # dry runs don't get a run row — they'd inflate run numbering
     run_id = None if dry_run else db.start_run(conn)
 
+    def stage(name: str):
+        if cancel:
+            cancel.check()
+        progress(f"@stage {name}")
+        if run_id is not None:
+            db.set_run_status(conn, run_id, stage=name)
+
+    try:
+        return _run(cfg, conn, progress, dry_run, cancel, run_id, stage)
+    except ScanAborted:
+        if run_id is not None:
+            db.set_run_status(conn, run_id, status="aborted")
+        progress("scan aborted — items fetched so far are saved (they feed the next run)")
+        return None
+    except Exception:
+        if run_id is not None:
+            db.set_run_status(conn, run_id, status="failed")
+        raise
+
+
+def _run(cfg, conn, progress, dry_run, cancel, run_id, stage) -> int | None:
+    from .prefilter import shortlist, spiking_terms, term_doc_counts
+
+    stage("sources")
     items = []
-    for name, fetch in SOURCES.items():
-        fetched = fetch(cfg)
-        progress(f"{name}: {len(fetched)} items")
-        items.extend(fetched)
+    # sources are independent — fetch them concurrently (each fetcher handles
+    # its own pacing/rate limits internally)
+    with ThreadPoolExecutor(max_workers=len(SOURCES)) as pool:
+        futures = {name: pool.submit(fetch, cfg) for name, fetch in SOURCES.items()}
+        for name, fut in futures.items():
+            try:
+                fetched = fut.result()
+            except Exception as e:  # one dead source must not kill the scan
+                progress(f"{name}: FAILED ({e}) — continuing without it")
+                continue
+            progress(f"{name}: {len(fetched)} items")
+            items.extend(fetched)
     new_count = db.upsert_items(conn, run_id, items)
     progress(f"total: {len(items)} items ({new_count} new)")
 
+    stage("shortlist")
     next_run = run_id if run_id is not None else (db.latest_run_id(conn) or 0) + 1
     baseline = db.baseline_term_counts(conn, before_run=next_run)
     counts = term_doc_counts(items)
@@ -39,7 +76,7 @@ def run_scan(cfg: dict, conn, progress: Callable[[str], None] = print,
     if baseline:
         spikes = spiking_terms(counts, baseline)
         if spikes:
-            progress("spiking terms vs recent runs: "
+            progress("spiking terms vs recent scans: "
                      + ", ".join(f"{t} ({n} items, {r}x baseline)" for t, n, r in spikes[:10]))
     else:
         progress("spiking terms: no baseline yet — builds up over the next scans")
@@ -58,10 +95,16 @@ def run_scan(cfg: dict, conn, progress: Callable[[str], None] = print,
     from .enrich import enrich
     from .report import render, write_report
 
+    stage("content")
     enrich_content(short, cfg)
     prior_themes = db.prior_theme_summaries(conn, before_run=run_id)
-    candidates = analyze(short, cfg, prior_themes, spiking=spikes)
+
+    stage("extract")
+    candidates = analyze(short, cfg, prior_themes, spiking=spikes,
+                         progress=progress, cancel=cancel)
     progress(f"candidates from analysis: {len(candidates)}")
+
+    stage("numbers")
     candidates = enrich(candidates, cfg)
     progress(f"candidates after enrichment: {len(candidates)}")
 
@@ -90,9 +133,11 @@ def run_scan(cfg: dict, conn, progress: Callable[[str], None] = print,
 
     # tool-using verification pass: Claude interrogates the numbers via the
     # stock_assist MCP server and issues a per-candidate verdict (VETTING.md)
+    stage("vet")
     from .vet import vet_candidates
-    vet_candidates(candidates, cfg)
+    vet_candidates(candidates, cfg, progress=progress, cancel=cancel)
 
+    stage("report")
     recurring = db.prior_tickers(conn, run_id)
     db.save_results(conn, run_id, candidates)
     db.save_term_stats(conn, run_id, counts)

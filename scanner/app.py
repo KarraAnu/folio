@@ -7,6 +7,7 @@ import threading
 import webbrowser
 
 from . import db
+from .cancel import CancelToken
 from .config import load_config
 from .dashboard import build_data, dashboard_html
 
@@ -17,6 +18,7 @@ class Api:
     def __init__(self):
         self._window = None
         self._running = False
+        self._cancel = None
 
     def set_window(self, window):
         self._window = window
@@ -32,6 +34,14 @@ class Api:
 
     def get_status(self):
         return {"running": self._running}
+
+    def abort(self):
+        """Cancel whatever is running (scan or holdings eval); kills any live
+        claude -p process so token burn stops immediately."""
+        if self._cancel:
+            self._cancel.cancel()
+            return {"aborted": True}
+        return {"aborted": False, "reason": "nothing running"}
 
     def open_url(self, url: str):
         webbrowser.open(url)
@@ -78,21 +88,28 @@ class Api:
         if self._running:
             return {"started": False, "reason": "busy"}
         self._running = True
+        self._cancel = CancelToken()
         threading.Thread(target=self._holdings_worker, daemon=True).start()
         return {"started": True}
 
     def _holdings_worker(self):
+        from .cancel import ScanAborted
         from .holdings import evaluate_holdings
         ok = True
         conn = db.connect()
         try:
-            evaluate_holdings(conn, load_config(), progress=self._push)
+            evaluate_holdings(conn, load_config(), progress=self._push,
+                              cancel=self._cancel)
+        except ScanAborted:
+            self._push("evaluation aborted")
+            ok = False
         except Exception as e:  # noqa: BLE001
             self._push(f"holdings error: {e}")
             ok = False
         finally:
             conn.close()
             self._running = False
+            self._cancel = None
             if self._window:
                 self._window.evaluate_js(f"holdingsDone({json.dumps(ok)})")
 
@@ -101,26 +118,35 @@ class Api:
         if self._running:
             return {"started": False, "reason": "a scan is already running"}
         self._running = True
+        self._cancel = CancelToken()
         threading.Thread(target=self._scan_worker, daemon=True).start()
         return {"started": True}
 
     def _push(self, line: str):
-        """Send one progress line to the page."""
-        if self._window:
-            self._window.evaluate_js(f"appendLog({json.dumps(str(line))})")
+        """Send one progress line to the page. "@stage x" lines drive the
+        progress strip instead of the log."""
+        if not self._window:
+            return
+        line = str(line)
+        if line.startswith("@stage "):
+            self._window.evaluate_js(f"setStage({json.dumps(line[7:])})")
+            return
+        self._window.evaluate_js(f"appendLog({json.dumps(line)})")
 
     def _scan_worker(self):
         from .pipeline import run_scan
         ok = True
         conn = db.connect()
         try:
-            run_scan(load_config(), conn, progress=self._push)
+            # aborts are handled inside run_scan (marks the run aborted)
+            run_scan(load_config(), conn, progress=self._push, cancel=self._cancel)
         except Exception as e:  # noqa: BLE001 — surface any failure to the UI, don't crash the app
             self._push(f"scan error: {e}")
             ok = False
         finally:
             conn.close()
             self._running = False
+            self._cancel = None
             if self._window:
                 self._window.evaluate_js(f"scanDone({json.dumps(ok)})")
 

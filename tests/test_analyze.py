@@ -71,3 +71,64 @@ def test_flatten_ideas_fallback():
     assert [(c["ticker"], c["theme"]) for c in out] == [("AAPL", "T1"), ("MSFT", "T1")]
     assert out[0]["theme_status"] == "new"
     assert out[0]["evidence_urls"] == ["u1"]
+
+
+# ---- parallel chunked extraction ----
+
+def _items(n):
+    from scanner.db import Item
+    return [Item("src", str(i), f"title {i}", "", f"http://u/{i}", 1.0, None)
+            for i in range(n)]
+
+
+def _cfg(**kw):
+    return {"analyze": {"chunk_size": 40, "max_candidates": 5, **kw}}
+
+
+def test_analyze_parallel_chunks_merge(monkeypatch):
+    from scanner import analyze as mod
+
+    def fake_call(prompt, model="", cancel=None, progress=print):
+        if "MEDIA ITEMS:" in prompt:  # extraction chunk
+            return {"ideas": [{"theme": "T", "thesis": "th", "novelty": 5,
+                               "demand": 5, "upside": 5, "evidence_items": [0],
+                               "tickers": [{"ticker": "AAA", "company": "A"}]}]}
+        # merge sees short evidence ids, not URLs
+        assert '"e0"' in prompt and "http://u/" not in prompt
+        return {"candidates": [{"ticker": "AAA", "company": "A", "theme": "T",
+                                "thesis": "th", "theme_status": "new",
+                                "etf_keyword": "", "novelty": 5, "demand": 5,
+                                "upside": 5, "composite": 5.0,
+                                "evidence_urls": ["e0"]}]}
+
+    monkeypatch.setattr(mod, "_call_with_retry", fake_call)
+    out = mod.analyze(_items(80), _cfg(parallel_chunks=2), progress=lambda *_: None)
+    assert len(out) == 1 and out[0]["ticker"] == "AAA"
+    # ids mapped back to real URLs (chunk completion order varies: e0 is
+    # whichever chunk's idea landed first)
+    assert out[0]["evidence_urls"][0] in ("http://u/0", "http://u/40")
+
+
+def test_analyze_quota_returns_empty(monkeypatch):
+    from scanner import analyze as mod
+
+    def fake_call(prompt, model="", cancel=None, progress=print):
+        raise mod.ClaudeQuotaError("session limit · resets 5:40am")
+
+    lines = []
+    monkeypatch.setattr(mod, "_call_with_retry", fake_call)
+    out = mod.analyze(_items(80), _cfg(), progress=lines.append)
+    assert out == []
+    assert any("limit exhausted" in ln for ln in lines)
+
+
+def test_analyze_abort_propagates(monkeypatch):
+    from scanner import analyze as mod
+    from scanner.cancel import ScanAborted
+
+    def fake_call(prompt, model="", cancel=None, progress=print):
+        raise ScanAborted
+
+    monkeypatch.setattr(mod, "_call_with_retry", fake_call)
+    with pytest.raises(ScanAborted):
+        mod.analyze(_items(80), _cfg(), progress=lambda *_: None)

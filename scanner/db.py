@@ -12,7 +12,9 @@ CREATE TABLE IF NOT EXISTS runs (
     finished_at TEXT,
     item_count INTEGER DEFAULT 0,
     new_item_count INTEGER DEFAULT 0,
-    shortlist_count INTEGER DEFAULT 0
+    shortlist_count INTEGER DEFAULT 0,
+    status TEXT,                       -- running | complete | aborted | failed
+    stage TEXT                         -- current pipeline stage while running
 );
 CREATE TABLE IF NOT EXISTS items (
     id INTEGER PRIMARY KEY,
@@ -142,6 +144,13 @@ def _migrate_add_columns(conn: sqlite3.Connection):
     tcols = {r[1] for r in conn.execute("PRAGMA table_info(themes)")}
     if tcols and "etf_peers" not in tcols:
         conn.execute("ALTER TABLE themes ADD COLUMN etf_peers TEXT DEFAULT '[]'")
+    rcols = {r[1] for r in conn.execute("PRAGMA table_info(runs)")}
+    if "status" not in rcols:
+        conn.execute("ALTER TABLE runs ADD COLUMN status TEXT")
+        conn.execute("ALTER TABLE runs ADD COLUMN stage TEXT")
+        # pre-v3 rows: a missing finished_at meant the run died mid-flight
+        conn.execute("UPDATE runs SET status = CASE WHEN finished_at IS NULL "
+                     "THEN 'failed' ELSE 'complete' END")
     conn.commit()
 
 
@@ -156,7 +165,7 @@ def connect() -> sqlite3.Connection:
 
 def start_run(conn) -> int:
     cur = conn.execute(
-        "INSERT INTO runs (started_at) VALUES (?)",
+        "INSERT INTO runs (started_at, status) VALUES (?, 'running')",
         (datetime.now(timezone.utc).isoformat(),),
     )
     conn.commit()
@@ -165,9 +174,19 @@ def start_run(conn) -> int:
 
 def finish_run(conn, run_id: int, item_count: int, new_item_count: int, shortlist_count: int):
     conn.execute(
-        "UPDATE runs SET finished_at=?, item_count=?, new_item_count=?, shortlist_count=? WHERE id=?",
+        "UPDATE runs SET finished_at=?, item_count=?, new_item_count=?, shortlist_count=?, "
+        "status='complete', stage=NULL WHERE id=?",
         (datetime.now(timezone.utc).isoformat(), item_count, new_item_count, shortlist_count, run_id),
     )
+    conn.commit()
+
+
+def set_run_status(conn, run_id: int, status: str | None = None, stage: str | None = None):
+    """Update the live status/stage of a run (abort/fail marking, stage progress)."""
+    if status is not None:
+        conn.execute("UPDATE runs SET status=? WHERE id=?", (status, run_id))
+    if stage is not None:
+        conn.execute("UPDATE runs SET stage=? WHERE id=?", (stage, run_id))
     conn.commit()
 
 

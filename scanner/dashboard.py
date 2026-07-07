@@ -36,6 +36,14 @@ TEMPLATE = """<!DOCTYPE html>
   #log { display:none; background:#0c1017; border:1px solid #232c3a; border-radius:6px;
          font:11px/1.5 ui-monospace,monospace; color:var(--dim); padding:8px 10px;
          margin-top:10px; max-height:140px; overflow:auto; white-space:pre-wrap; }
+  #stages { display:none; gap:6px; margin-top:8px; align-items:center; flex-wrap:wrap; }
+  .stg { font-size:11px; color:var(--dim); padding:3px 9px; border-radius:10px;
+         background:var(--panel); border:1px solid #2b3546; white-space:nowrap; }
+  .stg.active { color:#08121f; background:var(--accent); border-color:var(--accent);
+                font-weight:600; animation:pulse 1.2s ease-in-out infinite; }
+  .stg.done { color:var(--green); border-color:#2f5741; }
+  @keyframes pulse { 50% { opacity:.55; } }
+  button.danger { background:var(--red); color:#1a0808; }
   .tabs { display:flex; gap:4px; margin-top:12px; }
   .tab { padding:6px 12px; border-radius:6px 6px 0 0; color:var(--dim); cursor:pointer;
          font-size:13px; }
@@ -65,9 +73,11 @@ TEMPLATE = """<!DOCTYPE html>
   <div class="barrow">
     <h1>Media Stock Scanner</h1>
     <button id="runbtn" onclick="runScan()">Run scan</button>
+    <button id="abortbtn" class="danger" style="display:none" onclick="abortRun()">Abort</button>
     <button class="ghost" onclick="refresh()">Refresh</button>
     <span class="sub" id="runinfo"></span>
   </div>
+  <div id="stages"></div>
   <div id="log"></div>
   <div class="tabs">
     <div class="tab active" data-tab="candidates">Candidates</div>
@@ -105,7 +115,7 @@ TEMPLATE = """<!DOCTYPE html>
 
   <h2>Runs</h2>
   <table id="runs"><thead><tr>
-    <th>Run</th><th>Date (UTC)</th><th>Items</th><th>New</th><th>Shortlist</th><th>Candidates</th>
+    <th>Run</th><th>Date (UTC)</th><th>Status</th><th>Items</th><th>New</th><th>Shortlist</th><th>Candidates</th>
   </tr></thead><tbody></tbody></table>
 </div>
 
@@ -225,9 +235,13 @@ function renderRecur() {
     : '<tr><td colspan="5" class="thesis">nothing recurring yet — needs 2+ scans</td></tr>';
 }
 
+const STATUS_COLOR = {complete: "var(--green)", running: "var(--accent)",
+                      aborted: "var(--amber)", failed: "var(--red)"};
 function renderRuns() {
   document.querySelector("#runs tbody").innerHTML = DATA.runs.slice().reverse().map(r => `
-    <tr><td>${r.id}</td><td>${r.date}</td><td>${r.items}</td>
+    <tr><td>${r.id}</td><td>${r.date}</td>
+    <td style="color:${STATUS_COLOR[r.status] || "var(--dim)"}">${r.status || ""}</td>
+    <td>${r.items}</td>
     <td>${r.new_items}</td><td>${r.shortlist}</td><td>${r.candidates}</td></tr>`).join("");
 }
 
@@ -242,20 +256,62 @@ document.querySelectorAll("#cands th[data-k]").forEach(th =>
 
 // ---- app controls (only functional in the pywebview window) ----
 const runbtn = document.getElementById("runbtn"), logEl = document.getElementById("log");
+const abortbtn = document.getElementById("abortbtn");
 function appendLog(line) {              // called from Python during a scan
   logEl.style.display = "block";
   logEl.textContent += line + "\\n";
   logEl.scrollTop = logEl.scrollHeight;
 }
+
+// ---- stage progress strip ----
+const SCAN_STAGES = ["sources","shortlist","content","extract","merge","numbers","vet","report"];
+const HOLD_STAGES = ["news","vet"];
+let stageT0 = null, stageTimer = null;
+function setStage(s) {                  // called from Python: "extract 2/3", "vet", ...
+  const base = s.split(" ")[0];
+  const list = SCAN_STAGES.includes(base) ? SCAN_STAGES : HOLD_STAGES;
+  const idx = list.indexOf(base);
+  const el = document.getElementById("stages");
+  el.style.display = "flex";
+  el.innerHTML = list.map((n, i) =>
+    `<span class="stg ${i < idx ? "done" : i === idx ? "active" : ""}">` +
+    `${i < idx ? "✓ " : ""}${n === base ? esc(s) : n}</span>`).join("")
+    + '<span class="sub" id="elapsed"></span>';
+  tickElapsed();
+}
+function startProgress() {
+  stageT0 = Date.now();
+  if (stageTimer) clearInterval(stageTimer);
+  stageTimer = setInterval(tickElapsed, 1000);
+  abortbtn.style.display = ""; abortbtn.disabled = false; abortbtn.textContent = "Abort";
+}
+function stopProgress() {
+  if (stageTimer) clearInterval(stageTimer);
+  stageTimer = null;
+  abortbtn.style.display = "none";
+}
+function tickElapsed() {
+  const e = document.getElementById("elapsed");
+  if (!e || !stageT0) return;
+  const s = Math.floor((Date.now() - stageT0) / 1000);
+  e.textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+async function abortRun() {
+  abortbtn.disabled = true; abortbtn.textContent = "Aborting…";
+  try { await pywebview.api.abort(); } catch (e) { appendLog("abort error: " + e); }
+}
+
 function setRunning(b) { runbtn.disabled = b; runbtn.textContent = b ? "Scanning…" : "Run scan"; }
 async function runScan() {
   if (!window.pywebview) { alert("Run scan works in the desktop app (uv run scanner app)."); return; }
   setRunning(true); logEl.textContent = ""; logEl.style.display = "block";
-  try { await pywebview.api.run_scan(); } catch (e) { appendLog("error: " + e); setRunning(false); }
+  startProgress(); setStage("sources");
+  try { await pywebview.api.run_scan(); }
+  catch (e) { appendLog("error: " + e); setRunning(false); stopProgress(); }
 }
 function scanDone(ok) {                 // called from Python when the thread finishes
-  setRunning(false);
-  appendLog(ok ? "— scan complete —" : "— scan failed (see log) —");
+  setRunning(false); stopProgress();
+  appendLog(ok ? "— scan complete —" : "— scan stopped (see log) —");
   refresh();
 }
 async function refresh() {
@@ -341,12 +397,15 @@ async function evaluateHoldings() {
   if (!window.pywebview) { alert("Evaluate works in the desktop app."); return; }
   evalbtn.disabled = true; evalbtn.textContent = "Evaluating…";
   logEl.textContent = ""; logEl.style.display = "block";
+  startProgress(); setStage("news");
   try { await pywebview.api.evaluate_holdings(); }
-  catch (e) { appendLog("error: " + e); evalbtn.disabled = false; evalbtn.textContent = "Evaluate holdings"; }
+  catch (e) { appendLog("error: " + e); evalbtn.disabled = false;
+              evalbtn.textContent = "Evaluate holdings"; stopProgress(); }
 }
 function holdingsDone(ok) {
   evalbtn.disabled = false; evalbtn.textContent = "Evaluate holdings";
-  appendLog(ok ? "— evaluation complete —" : "— evaluation failed —");
+  stopProgress();
+  appendLog(ok ? "— evaluation complete —" : "— evaluation stopped —");
   loadHoldings();
 }
 
@@ -374,6 +433,7 @@ def build_data(conn) -> dict:
         {
             "id": r["id"],
             "date": (r["started_at"] or "")[:16].replace("T", " "),
+            "status": r["status"],
             "items": r["item_count"],
             "new_items": r["new_item_count"],
             "shortlist": r["shortlist_count"],
@@ -381,7 +441,7 @@ def build_data(conn) -> dict:
                 "SELECT COUNT(*) FROM candidates WHERE run_id=?", (r["id"],)
             ).fetchone()[0],
         }
-        for r in conn.execute("SELECT * FROM runs WHERE finished_at IS NOT NULL ORDER BY id")
+        for r in conn.execute("SELECT * FROM runs ORDER BY id")
     ]
 
     candidates = []

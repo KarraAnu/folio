@@ -13,13 +13,19 @@ def main():
     sys.stdout.reconfigure(line_buffering=True)
 
 
+def _echo_progress(line: str):
+    """CLI progress: stage markers are for the app's progress strip — skip them."""
+    if not str(line).startswith("@stage "):
+        click.echo(line)
+
+
 @main.command()
 @click.option("--dry-run", is_flag=True, help="Ingest + prefilter only; show what would go to Claude.")
 def scan(dry_run: bool):
     """Run the full pipeline: ingest -> prefilter -> analyze -> enrich -> report."""
     from .pipeline import run_scan
 
-    run_scan(load_config(), db.connect(), progress=click.echo, dry_run=dry_run)
+    run_scan(load_config(), db.connect(), progress=_echo_progress, dry_run=dry_run)
 
 
 @main.command()
@@ -171,7 +177,7 @@ def holdings():
 def holdings_eval():
     """Evaluate holdings: fresh events + bull/bear/judge -> hold/add/trim (needs FMP + claude)."""
     from .holdings import evaluate_holdings
-    evaluate_holdings(db.connect(), load_config(), progress=click.echo)
+    evaluate_holdings(db.connect(), load_config(), progress=_echo_progress)
 
 
 @main.command()

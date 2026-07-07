@@ -9,12 +9,12 @@ verdict. See VETTING.md for the full process description.
 """
 import json
 import os
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
 from .analyze import ClaudeQuotaError, claude_bin, parse_claude_output
+from .cancel import CancelToken, ScanAborted, run_proc
 
 # read-only analysis tools only — no journaling, no paper trading, no writes
 VET_TOOLS = [
@@ -101,7 +101,8 @@ def _mcp_config(sa_path: Path) -> dict:
     }
 
 
-def vet_candidates(candidates: list[dict], cfg: dict) -> None:
+def vet_candidates(candidates: list[dict], cfg: dict, progress=print,
+                   cancel: CancelToken | None = None) -> None:
     """Attach vet_verdict / vet_note / vet_numbers to candidates in place.
 
     Degrades gracefully: on any failure the candidates simply carry no verdict.
@@ -111,7 +112,7 @@ def vet_candidates(candidates: list[dict], cfg: dict) -> None:
         return
     sa_path = Path(cfg.get("stock_assist", {}).get("path", "~/stock_assist")).expanduser()
     if not (sa_path / "server.py").exists():
-        print("  vet: stock_assist server.py not found — skipping vetting pass")
+        progress("  vet: stock_assist server.py not found — skipping vetting pass")
         return
 
     brief = [
@@ -135,7 +136,8 @@ def vet_candidates(candidates: list[dict], cfg: dict) -> None:
         for c in candidates
     ]
     result = _run_vet(VET_PROMPT, brief, VET_TOOLS, cfg, sa_path,
-                      label=f"{len(brief)} candidates")
+                      label=f"{len(brief)} candidates", progress=progress,
+                      cancel=cancel)
     if result is None:
         return
 
@@ -158,11 +160,12 @@ def vet_candidates(candidates: list[dict], cfg: dict) -> None:
         if isinstance(score, (int, float)):
             c["vet_score"] = round(max(0.0, min(10.0, float(score))), 1)
         hit += 1
-    print(f"  vet: verdicts for {hit}/{len(candidates)} candidates")
+    progress(f"  vet: verdicts for {hit}/{len(candidates)} candidates")
 
 
 def _run_vet(prompt: str, brief: list[dict], tools: list[str], cfg: dict,
-             sa_path, label: str, progress=print) -> dict | None:
+             sa_path, label: str, progress=print,
+             cancel: CancelToken | None = None) -> dict | None:
     """Launch a claude -p vetting call with the stock-eval MCP server.
 
     A whole run's verdicts ride on this one call, so a transient claude -p / MCP
@@ -188,12 +191,14 @@ def _run_vet(prompt: str, brief: list[dict], tools: list[str], cfg: dict,
             suffix = f" (attempt {attempt}/{attempts})" if attempt > 1 else ""
             progress(f"  vet: {label} -> claude -p + stock-eval tools "
                      f"(model={vcfg.get('model') or 'default'}){suffix}")
-            proc = subprocess.run(cmd, input=prompt + json.dumps(brief, indent=1),
-                                  capture_output=True, text=True,
-                                  timeout=vcfg.get("timeout_seconds", 900))
-            if proc.returncode != 0:
-                raise RuntimeError(f"claude -p exit {proc.returncode}: {proc.stderr[:300]}")
-            return parse_claude_output(proc.stdout)
+            returncode, stdout, stderr = run_proc(
+                cmd, prompt + json.dumps(brief, indent=1),
+                timeout=vcfg.get("timeout_seconds", 900), cancel=cancel)
+            if returncode != 0:
+                raise RuntimeError(f"claude -p exit {returncode}: {stderr[:300]}")
+            return parse_claude_output(stdout)
+        except ScanAborted:
+            raise
         except ClaudeQuotaError as e:
             # a hard subscription limit — a 5s retry can't help (run 11's real cause)
             progress(f"  vet: Claude limit exhausted ({e}) — no verdicts this pass; "
@@ -248,7 +253,7 @@ BOOK CONTEXT:
 
 
 def vet_holdings(briefs: list[dict], cash: float, book: dict, cfg: dict,
-                 progress=print) -> list[dict]:
+                 progress=print, cancel: CancelToken | None = None) -> list[dict]:
     """Position-aware bull/bear/judge → hold/add/trim per holding. [] on failure."""
     vcfg = cfg.get("vet", {})
     if not vcfg.get("enabled", False) or not briefs:
@@ -264,7 +269,8 @@ def vet_holdings(briefs: list[dict], cash: float, book: dict, cfg: dict,
                         "earnings_within_14d") if k in book}}
     prompt = HOLDINGS_PROMPT + json.dumps(header, indent=1) + "\n\nHOLDINGS:\n"
     result = _run_vet(prompt, briefs, HOLDINGS_TOOLS, cfg, sa_path,
-                      label=f"{len(briefs)} holdings", progress=progress)
+                      label=f"{len(briefs)} holdings", progress=progress,
+                      cancel=cancel)
     if result is None:
         return []
 

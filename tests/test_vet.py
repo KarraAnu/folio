@@ -1,5 +1,4 @@
 import json
-from types import SimpleNamespace
 from unittest.mock import patch
 
 from scanner.vet import VET_TOOLS, _mcp_config, _run_vet, vet_candidates
@@ -33,9 +32,7 @@ def test_quota_error_skips_retry(tmp_path):
     envelope = json.dumps({"is_error": True,
                            "result": "You've hit your session limit · resets 5:40am"})
     lines = []
-    with patch("scanner.vet.subprocess.run",
-               return_value=SimpleNamespace(returncode=0, stdout=envelope,
-                                            stderr="")) as run:
+    with patch("scanner.vet.run_proc", return_value=(0, envelope, "")) as run:
         out = _run_vet("p", [{"ticker": "X"}], VET_TOOLS,
                        {"vet": {"enabled": True, "attempts": 2}}, tmp_path,
                        label="1 candidates", progress=lines.append)
@@ -47,15 +44,27 @@ def test_quota_error_skips_retry(tmp_path):
 def test_transient_error_still_retries(tmp_path):
     (tmp_path / "server.py").touch()
     envelope = json.dumps({"is_error": True, "result": "MCP server crashed"})
-    with patch("scanner.vet.subprocess.run",
-               return_value=SimpleNamespace(returncode=0, stdout=envelope,
-                                            stderr="")) as run, \
+    with patch("scanner.vet.run_proc", return_value=(0, envelope, "")) as run, \
          patch("time.sleep"):
         out = _run_vet("p", [{"ticker": "X"}], VET_TOOLS,
                        {"vet": {"enabled": True, "attempts": 2}}, tmp_path,
                        label="1 candidates", progress=lambda *_: None)
     assert out is None
     assert run.call_count == 2
+
+
+def test_abort_propagates_not_retried(tmp_path):
+    # a user abort must bubble out of the vet immediately, never retry
+    (tmp_path / "server.py").touch()
+    import pytest
+
+    from scanner.cancel import ScanAborted
+    with patch("scanner.vet.run_proc", side_effect=ScanAborted) as run, \
+         pytest.raises(ScanAborted):
+        _run_vet("p", [{"ticker": "X"}], VET_TOOLS,
+                 {"vet": {"enabled": True, "attempts": 2}}, tmp_path,
+                 label="1 candidates", progress=lambda *_: None)
+    assert run.call_count == 1
 
 
 def test_vet_tools_are_read_only():

@@ -4,8 +4,10 @@ against the numbers — so a held name is always re-evaluated against what's hap
 now, not just its fundamentals.
 """
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 
 from . import db
+from .cancel import CancelToken
 from .numbers import load_stock_assist
 
 # the 19 positions + cash read from the user's brokerage snapshot (2026-07-05)
@@ -69,7 +71,8 @@ def _book_context(sa, conn) -> dict:
         return {}
 
 
-def evaluate_holdings(conn, cfg: dict, progress: Callable[[str], None] = print) -> int:
+def evaluate_holdings(conn, cfg: dict, progress: Callable[[str], None] = print,
+                      cancel: CancelToken | None = None) -> int:
     """Evaluate every non-cash holding → persist hold/add/trim. Returns count done."""
     from .vet import vet_holdings
 
@@ -82,10 +85,14 @@ def evaluate_holdings(conn, cfg: dict, progress: Callable[[str], None] = print) 
     cash = next((h["qty"] for h in db.get_holdings(conn) if h["ticker"] == "CASH"), 0.0)
     book = _book_context(sa, conn)
     progress(f"evaluating {len(holdings)} positions (${cash:,.0f} cash available)…")
+    progress(f"@stage news 0/{len(holdings)}")
 
+    if cancel:
+        cancel.check()
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        catalysts = list(pool.map(lambda h: _recent_catalysts(sa, h["ticker"]), holdings))
     briefs = []
-    for h in holdings:
-        cats = _recent_catalysts(sa, h["ticker"])
+    for i, (h, cats) in enumerate(zip(holdings, catalysts), 1):
         progress(f"  {h['ticker']}: {len(cats)} recent headlines pulled")
         briefs.append({
             "ticker": h["ticker"],
@@ -93,8 +100,10 @@ def evaluate_holdings(conn, cfg: dict, progress: Callable[[str], None] = print) 
             "cost_basis": h["cost_basis"],
             "recent_catalysts": cats,
         })
+    progress(f"@stage news {len(holdings)}/{len(holdings)}")
 
-    evals = vet_holdings(briefs, cash, book, cfg, progress)
+    progress("@stage vet")
+    evals = vet_holdings(briefs, cash, book, cfg, progress, cancel=cancel)
     for e in evals:
         db.save_holding_eval(conn, e)
     progress(f"done — {len(evals)} positions evaluated")

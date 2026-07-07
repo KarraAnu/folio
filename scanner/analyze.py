@@ -6,8 +6,8 @@ import glob
 import json
 import os
 import shutil
-import subprocess
 
+from .cancel import CancelToken, ScanAborted, run_proc
 from .db import Item
 
 EXTRACT_PROMPT = """You are an equity idea scout. Below is a numbered list of recent media items
@@ -47,6 +47,9 @@ to judge true novelty and label each theme's status:
 - "escalating": seen before AND the new evidence shows the idea accelerating (more/stronger
   signals than the prior scan) -> persistence is bullish; say what changed in the thesis
 - "recurring": seen before with no meaningful new development -> lower novelty accordingly
+
+evidence_urls values are short opaque ids (e0, e1, …) — union them per merged idea and
+copy them verbatim into the output; never invent new ones.
 
 Flatten to one entry per (ticker, theme) pair. composite = (novelty + demand + upside) / 3.
 Also give each theme an "etf_keyword": ONE lowercase word likely to appear in the names of
@@ -116,28 +119,24 @@ def parse_claude_output(stdout: str) -> dict:
     return json.loads(text[start:end + 1])
 
 
-def _run_claude(prompt: str, timeout: int = 600, model: str = "") -> dict:
+def _run_claude(prompt: str, timeout: int = 600, model: str = "",
+                cancel: CancelToken | None = None) -> dict:
     cmd = [claude_bin(), "-p", "--output-format", "json"]
     if model:
         cmd += ["--model", model]
-    proc = subprocess.run(
-        cmd,
-        input=prompt,
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-    )
-    if proc.returncode != 0:
-        raise RuntimeError(f"claude -p failed (exit {proc.returncode}): {proc.stderr[:500]}")
-    return parse_claude_output(proc.stdout)
+    returncode, stdout, stderr = run_proc(cmd, prompt, timeout, cancel)
+    if returncode != 0:
+        raise RuntimeError(f"claude -p failed (exit {returncode}): {stderr[:500]}")
+    return parse_claude_output(stdout)
 
 
-def _call_with_retry(prompt: str, model: str = "") -> dict:
+def _call_with_retry(prompt: str, model: str = "",
+                     cancel: CancelToken | None = None, progress=print) -> dict:
     try:
-        return _run_claude(prompt, model=model)
+        return _run_claude(prompt, model=model, cancel=cancel)
     except (ValueError, json.JSONDecodeError) as e:
-        print(f"  analyze: malformed output ({e}); retrying once")
-        return _run_claude(prompt, model=model)
+        progress(f"  analyze: malformed output ({e}); retrying once")
+        return _run_claude(prompt, model=model, cancel=cancel)
 
 
 def _format_items(items: list[Item]) -> str:
@@ -173,9 +172,13 @@ def _flatten_ideas(ideas: list[dict]) -> list[dict]:
 
 
 def analyze(items: list[Item], cfg: dict, prior_themes: list[dict] | None = None,
-            spiking: list[tuple] | None = None) -> list[dict]:
-    """Chunked extraction + one merge pass. Degrades gracefully: failed chunks are
-    skipped; a failed merge falls back to a local flatten. Returns ranked candidates."""
+            spiking: list[tuple] | None = None, progress=print,
+            cancel: CancelToken | None = None) -> list[dict]:
+    """Parallel chunked extraction + one merge pass. Degrades gracefully: failed
+    chunks are skipped; a failed merge falls back to a local flatten. Aborts
+    cleanly on cancel (live claude processes are killed). Returns ranked candidates."""
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
     chunk_size = cfg["analyze"]["chunk_size"]
     chunks = [items[i:i + chunk_size] for i in range(0, len(items), chunk_size)]
 
@@ -185,38 +188,77 @@ def analyze(items: list[Item], cfg: dict, prior_themes: list[dict] | None = None
         spike_block = (f"\nTERMS SPIKING vs recent scans (statistical early signal — "
                        f"weigh items mentioning them): {terms}\n")
 
-    all_ideas, failed = [], 0
-    for n, chunk in enumerate(chunks, 1):
-        print(f"  analyze: chunk {n}/{len(chunks)} ({len(chunk)} items) -> claude -p")
+    workers = min(max(1, cfg["analyze"].get("parallel_chunks", 3)), len(chunks)) or 1
+    progress(f"@stage extract 0/{len(chunks)}")
+    progress(f"  analyze: {len(chunks)} chunks -> claude -p ({workers} in parallel)")
+
+    def run_chunk(n: int, chunk: list[Item]):
+        if cancel:
+            cancel.check()
+        return _call_with_retry(EXTRACT_PROMPT + spike_block + _format_items(chunk),
+                                model=cfg["analyze"].get("extract_model", ""),
+                                cancel=cancel, progress=progress)
+
+    all_ideas, done, quota_hit = [], 0, None
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = {pool.submit(run_chunk, n, chunk): (n, chunk)
+                   for n, chunk in enumerate(chunks, 1)}
         try:
-            result = _call_with_retry(EXTRACT_PROMPT + spike_block + _format_items(chunk),
-                                      model=cfg["analyze"].get("extract_model", ""))
-        except ClaudeQuotaError as e:
-            # every remaining chunk would fail the same way — stop burning calls
-            failed += len(chunks) - n + 1
-            print(f"  analyze: Claude limit exhausted ({e}) — aborting extraction; "
-                  "re-run the scan after the limit resets")
-            break
-        except Exception as e:
-            failed += 1
-            print(f"  analyze: chunk {n} failed ({e}); continuing without it")
-            continue
-        for idea in result.get("ideas", []):
-            # resolve evidence item numbers to URLs now, while the chunk indexing is in scope
-            urls = []
-            for idx in idea.get("evidence_items", []):
-                if isinstance(idx, int) and 0 <= idx < len(chunk):
-                    urls.append(chunk[idx].url)
-            idea["evidence_urls"] = urls
-            idea.pop("evidence_items", None)
-            all_ideas.append(idea)
-    if failed:
-        print(f"  analyze: WARNING — {failed}/{len(chunks)} chunks failed; "
-              "results are from a partial scan")
+            for fut in as_completed(futures):
+                n, chunk = futures[fut]
+                try:
+                    result = fut.result()
+                except ScanAborted:
+                    raise  # handled below — cancels pending chunks
+                except ClaudeQuotaError as e:
+                    if quota_hit is None:  # first hit — stop queueing more calls
+                        progress(f"  analyze: Claude limit exhausted ({e}) — "
+                                 "cancelling remaining chunks; re-run after the limit resets")
+                        for f in futures:
+                            f.cancel()
+                    quota_hit = e
+                    continue
+                except Exception as e:
+                    progress(f"  analyze: chunk {n} failed ({e}); continuing without it")
+                    continue
+                done += 1
+                progress(f"@stage extract {done}/{len(chunks)}")
+                progress(f"  analyze: chunk {n} done ({len(result.get('ideas', []))} ideas)")
+                for idea in result.get("ideas", []):
+                    # resolve evidence item numbers to URLs while chunk indexing is in scope
+                    urls = []
+                    for idx in idea.get("evidence_items", []):
+                        if isinstance(idx, int) and 0 <= idx < len(chunk):
+                            urls.append(chunk[idx].url)
+                    idea["evidence_urls"] = urls
+                    idea.pop("evidence_items", None)
+                    all_ideas.append(idea)
+        except ScanAborted:
+            for f in futures:
+                f.cancel()
+            raise
+    if done < len(chunks):
+        progress(f"  analyze: WARNING — {len(chunks) - done}/{len(chunks)} chunks failed; "
+                 "results are from a partial scan")
     if not all_ideas:
         return []
 
-    print(f"  analyze: merging {len(all_ideas)} raw ideas -> claude -p")
+    progress("@stage merge")
+    progress(f"  analyze: merging {len(all_ideas)} raw ideas -> claude -p")
+
+    # URLs are token-heavy and the merge only needs to union them — swap each
+    # for a short id going in, map back coming out (input AND output savings)
+    url_ids: dict[str, str] = {}
+    slim_ideas = []
+    for idea in all_ideas:
+        ids = []
+        for u in idea.get("evidence_urls", []):
+            if u not in url_ids:
+                url_ids[u] = f"e{len(url_ids)}"
+            ids.append(url_ids[u])
+        slim_ideas.append({**{k: v for k, v in idea.items() if k != "evidence_urls"},
+                           "evidence_urls": ids})
+    id_to_url = {v: k for k, v in url_ids.items()}
     prior_block = (
         "\n\nPREVIOUSLY FLAGGED THEMES:\n" + json.dumps(prior_themes, indent=1)
         if prior_themes else
@@ -225,13 +267,19 @@ def analyze(items: list[Item], cfg: dict, prior_themes: list[dict] | None = None
     try:
         merged = _call_with_retry(
             MERGE_PROMPT.format(max_candidates=cfg["analyze"]["max_candidates"])
-            + json.dumps(all_ideas, indent=1)
+            + json.dumps(slim_ideas, indent=1)
             + prior_block,
             model=cfg["analyze"].get("merge_model", ""),
+            cancel=cancel, progress=progress,
         )
         candidates = merged.get("candidates", [])
+        for c in candidates:  # short ids back to real URLs (echoed real URLs pass through)
+            c["evidence_urls"] = [id_to_url.get(u, u)
+                                  for u in c.get("evidence_urls", []) or []]
+    except ScanAborted:
+        raise
     except Exception as e:
-        print(f"  analyze: merge failed ({e}); falling back to unmerged ideas")
+        progress(f"  analyze: merge failed ({e}); falling back to unmerged ideas")
         candidates = _flatten_ideas(all_ideas)
 
     # defensive: normalize + drop malformed entries
