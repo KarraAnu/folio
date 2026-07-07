@@ -99,6 +99,9 @@ def render(candidates: list[dict], run_id: int, recurring: set[str],
         if c.get("flags"):
             lines.append("⚠️ " + " · ".join(c["flags"]))
             lines.append("")
+        if e.get("signals"):
+            lines.append("**Signals** (cross-channel): " + " · ".join(e["signals"]))
+            lines.append("")
         notes = e.get("battery_notes") or []
         if notes:
             shown = notes[:8]

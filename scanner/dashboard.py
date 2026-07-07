@@ -217,6 +217,7 @@ function renderCands() {
           (c.vet_numbers || []).length ? " — " + esc(c.vet_numbers.join(" · ")) : ""}</div>` : ""}
         ${(c.numbers || []).length ? `<div class="thesis"><b>Numbers:</b> ${esc(c.numbers.join(" · "))}</div>` : ""}
         ${c.flags.length ? `<div class="flag">⚠️ ${esc(c.flags.join(" · "))}</div>` : ""}
+        ${(c.signals || []).length ? `<div class="thesis"><b>Signals:</b> ${esc(c.signals.join(" · "))}</div>` : ""}
         ${(c.battery_notes || []).length ? `<div class="thesis"><b>Checks:</b> ${esc(c.battery_notes.join(" · "))}</div>` : ""}
         ${(c.etf_peers || []).length ? `<div class="thesis"><b>ETF peers:</b> ${c.etf_peers.map(tickerLink).join(", ")}</div>` : ""}
         <div class="evidence">${c.evidence_urls.map(u =>
@@ -264,7 +265,7 @@ function appendLog(line) {              // called from Python during a scan
 }
 
 // ---- stage progress strip ----
-const SCAN_STAGES = ["sources","shortlist","content","extract","merge","numbers","vet","report"];
+const SCAN_STAGES = ["sources","signals","shortlist","content","extract","merge","numbers","vet","report"];
 const HOLD_STAGES = ["news","vet"];
 let stageT0 = null, stageTimer = null;
 function setStage(s) {                  // called from Python: "extract 2/3", "vet", ...
@@ -467,6 +468,7 @@ def build_data(conn) -> dict:
             "meta": " · ".join(meta_parts),
             "numbers": e.get("scorecard_facts", []),
             "battery_notes": e.get("battery_notes", []),
+            "signals": e.get("signals", []),
             "vet_verdict": d.get("vet_verdict"),
             "vet_score": d.get("vet_score"),
             "vet_note": d.get("vet_note"),

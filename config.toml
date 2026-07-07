@@ -48,6 +48,17 @@ enabled = true
 path = "~/stock_assist"
 theme_peers = 5    # ETF-mapped peers per theme (0 disables expand_theme calls)
 
+[signals]
+# ticker-first activity layer: gathered fresh every run, fed to extraction/
+# merge/vet as context (attention = crowding caution; insider/congress = corroboration)
+enabled = true
+stocktwits = true      # trending symbols (free, no key)
+apewisdom = true       # reddit mention counts + 24h velocity (free, no key)
+fmp_insider = true     # insider-buy clusters (on existing FMP plan)
+fmp_congress = true    # senate + house purchases (on existing FMP plan)
+fmp_gainers = true     # biggest gainers — "already moved" marker
+hint_lines = 12        # max tickers in the prompt hint block
+
 [prefilter]
 shortlist_size = 120
 recency_half_life_hours = 36

@@ -38,6 +38,13 @@ For each candidate below you have the theme, the thesis, the media-side convicti
 (and its novelty/demand/upside split), and the theme's cross-scan status. Use the
 stock-eval tools for every number.
 
+Some candidates carry "ticker_signals" — cross-channel activity readings gathered this
+scan (StockTwits/reddit attention, media-mention spikes, insider or congress buying, big
+daily gains). Read them ASYMMETRICALLY: insider/congress BUYING is independent bull-side
+corroboration; heavy social attention, mention spikes, or a gain already logged is
+CROWDING — bear-side evidence the idea may already be priced in, to be verified against
+valuation and momentum via the tools. Signals are context, never proof.
+
 The theme_status is a real signal the tools cannot see, so factor it into the judgment:
 "escalating" means the idea has recurred across scans AND is accelerating (sustained,
 building demand — a point in the bull's favor); "recurring" means it keeps reappearing
@@ -132,6 +139,9 @@ def vet_candidates(candidates: list[dict], cfg: dict, progress=print,
             # scanner-computed cautions (deterministic) the judge must weigh —
             # e.g. "already ran up 101% in 3mo — idea may be priced in"
             "scanner_cautions": c.get("flags", []),
+            # cross-channel activity: attention = crowding caution, insider/
+            # congress buys = corroboration (see prompt guidance)
+            "ticker_signals": c.get("signals", []),
         }
         for c in candidates
     ]

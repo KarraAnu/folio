@@ -173,7 +173,8 @@ def _flatten_ideas(ideas: list[dict]) -> list[dict]:
 
 def analyze(items: list[Item], cfg: dict, prior_themes: list[dict] | None = None,
             spiking: list[tuple] | None = None, progress=print,
-            cancel: CancelToken | None = None) -> list[dict]:
+            cancel: CancelToken | None = None,
+            signal_lines: list[str] | None = None) -> list[dict]:
     """Parallel chunked extraction + one merge pass. Degrades gracefully: failed
     chunks are skipped; a failed merge falls back to a local flatten. Aborts
     cleanly on cancel (live claude processes are killed). Returns ranked candidates."""
@@ -187,6 +188,15 @@ def analyze(items: list[Item], cfg: dict, prior_themes: list[dict] | None = None
         terms = ", ".join(f"{t} ({r}x baseline)" for t, _, r in spiking[:10])
         spike_block = (f"\nTERMS SPIKING vs recent scans (statistical early signal — "
                        f"weigh items mentioning them): {terms}\n")
+    if signal_lines:
+        spike_block += (
+            "\nTICKERS WITH UNUSUAL CROSS-CHANNEL ACTIVITY this scan (social trending, "
+            "mention spikes, insider & congress buying):\n"
+            + "\n".join(f"- {ln}" for ln in signal_lines)
+            + "\nUse these to connect media items to active tickers. A strong insider/"
+            "congress BUYING signal may seed a candidate even without a media item — cite "
+            "the signal as the evidence. Social trending / mention counts alone are NOT "
+            "ideas (that is crowding, not novelty); never create a candidate from those alone.\n")
 
     workers = min(max(1, cfg["analyze"].get("parallel_chunks", 3)), len(chunks)) or 1
     progress(f"@stage extract 0/{len(chunks)}")
@@ -264,6 +274,12 @@ def analyze(items: list[Item], cfg: dict, prior_themes: list[dict] | None = None
         if prior_themes else
         "\n\nPREVIOUSLY FLAGGED THEMES: none (first scan) — label all themes \"new\"."
     )
+    if signal_lines:
+        prior_block += (
+            "\n\nTICKER ACTIVITY SIGNALS (cross-channel, this scan):\n"
+            + "\n".join(f"- {ln}" for ln in signal_lines)
+            + "\nUse as corroboration when re-scoring demand; social attention is "
+            "crowding, not novelty.")
     try:
         merged = _call_with_retry(
             MERGE_PROMPT.format(max_candidates=cfg["analyze"]["max_candidates"])

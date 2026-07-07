@@ -116,6 +116,108 @@ def _fetch_transcripts(client: httpx.Client, cfg: dict) -> list[Item]:
     return items
 
 
+def fetch_stock_list() -> list[tuple[str, str]]:
+    """Full symbol universe (ticker, name) for mention validation. [] if no key."""
+    if not fmp_api_key():
+        return []
+    with httpx.Client(timeout=30) as client:
+        data = _get(client, "/stable/stock-list", quiet=True)
+        if data is None:
+            data = _get(client, "/api/v3/stock/list", quiet=True)
+    if not isinstance(data, list):
+        return []
+    return [((d.get("symbol") or "").upper(), d.get("companyName") or d.get("name") or "")
+            for d in data if d.get("symbol")]
+
+
+def fetch_signals(cfg: dict) -> list[dict]:
+    """Ticker-first activity signals from FMP endpoints already on the plan:
+    insider-buy clusters, congress (senate+house) purchases, biggest gainers."""
+    scfg = cfg.get("signals", {})
+    if not fmp_api_key():
+        return []
+    out: list[dict] = []
+    with httpx.Client(timeout=20) as client:
+        if scfg.get("fmp_insider", True):
+            out.extend(_insider_signals(client))
+        if scfg.get("fmp_congress", True):
+            out.extend(_congress_signals(client))
+        if scfg.get("fmp_gainers", True):
+            out.extend(_gainer_signals(client, scfg.get("gainers_top", 10)))
+    return out
+
+
+def _insider_signals(client: httpx.Client) -> list[dict]:
+    """Open-market insider BUY clusters in the latest filings (2+ distinct
+    buyers, or one buy over $100k). Insiders buying is rare and informative."""
+    buys: dict[str, list[dict]] = {}
+    for page in range(3):
+        data = _get(client, "/stable/insider-trading/latest", quiet=True,
+                    page=page, limit=100)
+        if not isinstance(data, list) or not data:
+            break
+        for d in data:
+            # P-Purchase + Acquisition = real open-market buy (F-InKind, S-Sale etc. are not)
+            if d.get("acquisitionOrDisposition") != "A" or \
+                    not str(d.get("transactionType", "")).startswith("P"):
+                continue
+            sym = (d.get("symbol") or "").upper()
+            if sym:
+                buys.setdefault(sym, []).append(d)
+    out = []
+    for sym, rows in buys.items():
+        buyers = {r.get("reportingName") for r in rows}
+        dollars = sum((r.get("price") or 0) * (r.get("securitiesTransacted") or 0)
+                      for r in rows)
+        if len(buyers) < 2 and dollars < 100_000:
+            continue
+        label = (f"insider buying: {len(buyers)} insider(s), "
+                 f"~${dollars:,.0f} in recent filings")
+        out.append({"ticker": sym, "source": "insider", "signal": label,
+                    "strength": round(min(1.0, 0.3 * len(buyers)
+                                          + min(0.4, dollars / 1e6)), 3)})
+    return out
+
+
+def _congress_signals(client: httpx.Client) -> list[dict]:
+    """Recent senate + house PURCHASES grouped per ticker."""
+    buys: dict[str, list[dict]] = {}
+    for path in ("/stable/senate-latest", "/stable/house-latest"):
+        data = _get(client, path, quiet=True, page=0, limit=100)
+        for d in data or []:
+            if "purchase" not in str(d.get("type", "")).lower():
+                continue
+            sym = (d.get("symbol") or "").upper()
+            if sym:
+                buys.setdefault(sym, []).append(d)
+    out = []
+    for sym, rows in buys.items():
+        names = {f"{r.get('firstName', '')} {r.get('lastName', '')}".strip() for r in rows}
+        amounts = {r.get("amount") for r in rows if r.get("amount")}
+        label = (f"congress buying: {len(names)} member(s) "
+                 f"({' / '.join(sorted(amounts)[:2]) or 'undisclosed amount'})")
+        out.append({"ticker": sym, "source": "congress", "signal": label,
+                    "strength": round(min(1.0, 0.35 * len(names)), 3)})
+    return out
+
+
+def _gainer_signals(client: httpx.Client, top: int) -> list[dict]:
+    """Today's biggest gainers — an 'already moved' marker (crowding side)."""
+    data = _get(client, "/stable/biggest-gainers", quiet=True)
+    if data is None:
+        data = _get(client, "/api/v3/stock_market/gainers", quiet=True)
+    out = []
+    for d in (data or [])[:top]:
+        sym = (d.get("symbol") or "").upper()
+        pct = d.get("changesPercentage")
+        if not sym or pct is None:
+            continue
+        out.append({"ticker": sym, "source": "gainers",
+                    "signal": f"top gainer today ({float(pct):+.0f}%) — move already happened",
+                    "strength": 0.2})
+    return out
+
+
 def enrich_ticker(client: httpx.Client, ticker: str) -> dict | None:
     """Profile + price performance for one ticker. Returns None if unknown ticker."""
     profile = _get(client, f"/stable/profile", symbol=ticker)

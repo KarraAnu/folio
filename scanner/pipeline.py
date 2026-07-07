@@ -68,6 +68,12 @@ def _run(cfg, conn, progress, dry_run, cancel, run_id, stage) -> int | None:
     new_count = db.upsert_items(conn, run_id, items)
     progress(f"total: {len(items)} items ({new_count} new)")
 
+    # ticker-first activity layer: trending/mention/insider/congress signals,
+    # gathered fresh every run (additive — a failure never blocks the scan)
+    stage("signals")
+    from .signals import gather_signals
+    sig = gather_signals(conn, run_id, items, cfg, progress)
+
     stage("shortlist")
     next_run = run_id if run_id is not None else (db.latest_run_id(conn) or 0) + 1
     baseline = db.baseline_term_counts(conn, before_run=next_run)
@@ -85,6 +91,10 @@ def _run(cfg, conn, progress, dry_run, cancel, run_id, stage) -> int | None:
     progress(f"shortlist: {len(short)} items")
 
     if dry_run:
+        if sig["hint_lines"]:
+            progress("\n--- ticker signals ---")
+            for ln in sig["hint_lines"]:
+                progress(f"  {ln[:140]}")
         progress("\n--- shortlist preview (top 30) ---")
         for it in short[:30]:
             progress(f"  [{it.source}] {it.title[:100]}")
@@ -101,12 +111,21 @@ def _run(cfg, conn, progress, dry_run, cancel, run_id, stage) -> int | None:
 
     stage("extract")
     candidates = analyze(short, cfg, prior_themes, spiking=spikes,
-                         progress=progress, cancel=cancel)
+                         progress=progress, cancel=cancel,
+                         signal_lines=sig["hint_lines"])
     progress(f"candidates from analysis: {len(candidates)}")
 
     stage("numbers")
     candidates = enrich(candidates, cfg)
     progress(f"candidates after enrichment: {len(candidates)}")
+
+    # attach each candidate's cross-channel signals (vet reads them as
+    # crowding cautions / corroboration; enrichment persists them)
+    for c in candidates:
+        sigs = sig["by_ticker"].get(c["ticker"])
+        if sigs:
+            c["signals"] = sigs
+            c.setdefault("enrichment", {})["signals"] = sigs
 
     # stock_assist: deterministic deep scorecards + ETF theme expansion
     from .numbers import deep_scorecards, scorecard_summary, theme_peers

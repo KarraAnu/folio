@@ -71,6 +71,25 @@ CREATE TABLE IF NOT EXISTS holdings (
     cost_basis REAL,              -- total $ paid (null/0 for CASH)
     updated_at TEXT
 );
+CREATE TABLE IF NOT EXISTS symbols (
+    ticker TEXT PRIMARY KEY,
+    name TEXT DEFAULT '',
+    refreshed_at TEXT                  -- symbol-universe cache (validation only)
+);
+CREATE TABLE IF NOT EXISTS ticker_signals (
+    run_id INTEGER NOT NULL REFERENCES runs(id),
+    ticker TEXT NOT NULL,
+    source TEXT NOT NULL,              -- stocktwits | apewisdom | insider | congress | gainers | media
+    signal TEXT NOT NULL,              -- human-readable one-liner
+    strength REAL DEFAULT 0,           -- crude 0-1 for ranking hint lines
+    PRIMARY KEY (run_id, ticker, source)
+);
+CREATE TABLE IF NOT EXISTS ticker_mentions (
+    run_id INTEGER NOT NULL REFERENCES runs(id),
+    ticker TEXT NOT NULL,
+    doc_count INTEGER NOT NULL,        -- items mentioning the ticker this run
+    PRIMARY KEY (run_id, ticker)
+);
 CREATE TABLE IF NOT EXISTS holding_evals (
     id INTEGER PRIMARY KEY,
     ticker TEXT NOT NULL,
@@ -315,6 +334,62 @@ def baseline_term_counts(conn, before_run: int, window: int = 5) -> dict[str, fl
 def latest_run_id(conn) -> int | None:
     row = conn.execute("SELECT MAX(id) AS id FROM runs WHERE finished_at IS NOT NULL").fetchone()
     return row["id"]
+
+
+# --- ticker signals (v3) ---
+
+def replace_symbols(conn, rows: list[tuple[str, str]]):
+    """Replace the symbol-universe cache (ticker, name)."""
+    now = datetime.now(timezone.utc).isoformat()
+    conn.execute("DELETE FROM symbols")
+    conn.executemany("INSERT OR REPLACE INTO symbols (ticker, name, refreshed_at) VALUES (?,?,?)",
+                     [(t, n, now) for t, n in rows])
+    conn.commit()
+
+
+def symbols_age_days(conn) -> float | None:
+    """Days since the symbol cache was refreshed; None if empty."""
+    row = conn.execute("SELECT MAX(refreshed_at) AS ts FROM symbols").fetchone()
+    if not row["ts"]:
+        return None
+    delta = datetime.now(timezone.utc) - datetime.fromisoformat(row["ts"])
+    return delta.total_seconds() / 86400
+
+
+def all_symbols(conn) -> set[str]:
+    return {r["ticker"] for r in conn.execute("SELECT ticker FROM symbols")}
+
+
+def save_ticker_signals(conn, run_id: int, signals: list[dict]):
+    conn.executemany(
+        "INSERT OR REPLACE INTO ticker_signals (run_id, ticker, source, signal, strength) "
+        "VALUES (?,?,?,?,?)",
+        [(run_id, s["ticker"], s["source"], s["signal"], s.get("strength", 0))
+         for s in signals],
+    )
+    conn.commit()
+
+
+def save_ticker_mentions(conn, run_id: int, counts: dict[str, int]):
+    conn.executemany(
+        "INSERT OR REPLACE INTO ticker_mentions (run_id, ticker, doc_count) VALUES (?,?,?)",
+        [(run_id, t, c) for t, c in counts.items()],
+    )
+    conn.commit()
+
+
+def baseline_ticker_mentions(conn, before_run: int, window: int = 5) -> dict[str, float]:
+    """Average mention doc_count per ticker over the last `window` runs."""
+    run_ids = [r["id"] for r in conn.execute(
+        "SELECT DISTINCT run_id AS id FROM ticker_mentions WHERE run_id < ? "
+        "ORDER BY run_id DESC LIMIT ?", (before_run, window))]
+    if not run_ids:
+        return {}
+    ph = ",".join("?" * len(run_ids))
+    rows = conn.execute(
+        f"SELECT ticker, SUM(doc_count) AS total FROM ticker_mentions "
+        f"WHERE run_id IN ({ph}) GROUP BY ticker", run_ids).fetchall()
+    return {r["ticker"]: r["total"] / len(run_ids) for r in rows}
 
 
 # --- holdings (Phase 2) ---
