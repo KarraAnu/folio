@@ -40,12 +40,12 @@ def test_holding_eval_persist(tmp_path, monkeypatch):
 def test_vet_holdings_maps_actions(monkeypatch, tmp_path):
     # patch the shared launcher to return a canned judge response
     (tmp_path / "server.py").touch()   # self-contained fake numbers repo
-    monkeypatch.setattr(vet, "_run_vet", lambda *a, **k: {"evals": [
+    monkeypatch.setattr(vet, "_run_vet", lambda *a, **k: ({"evals": [
         {"ticker": "MSFT", "action": "add", "score": 8, "bull": "b", "bear": "r",
          "note": "n", "key_numbers": ["fwd P/E: 30"]},
         {"ticker": "CEG", "action": "trim", "score": 3, "bull": "b", "bear": "r", "note": "n"},
         {"ticker": "BAD", "action": "nonsense", "score": 5},           # dropped: bad action
-    ]})
+    ]}, "ok"))
     briefs = [{"ticker": "MSFT", "recent_catalysts": ["hi"]},
               {"ticker": "CEG", "recent_catalysts": []},
               {"ticker": "BAD", "recent_catalysts": []}]

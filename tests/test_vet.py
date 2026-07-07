@@ -6,15 +6,17 @@ from scanner.vet import VET_TOOLS, _mcp_config, _run_vet, vet_candidates
 
 def test_disabled_is_noop():
     cands = [{"ticker": "AAPL", "theme": "t", "thesis": "th"}]
-    vet_candidates(cands, {"vet": {"enabled": False}})
+    note = vet_candidates(cands, {"vet": {"enabled": False}})
     assert "vet_verdict" not in cands[0]
+    assert note == "skipped: vet disabled in config"
 
 
 def test_missing_server_degrades(capsys):
     cands = [{"ticker": "AAPL", "theme": "t", "thesis": "th"}]
-    vet_candidates(cands, {"vet": {"enabled": True},
-                           "stock_assist": {"path": "/nonexistent"}})
+    note = vet_candidates(cands, {"vet": {"enabled": True},
+                                  "stock_assist": {"path": "/nonexistent"}})
     assert "vet_verdict" not in cands[0]
+    assert note.startswith("skipped: stock_assist server.py not found")
     assert "skipping vetting" in capsys.readouterr().out
 
 
@@ -33,10 +35,11 @@ def test_quota_error_skips_retry(tmp_path):
                            "result": "You've hit your session limit · resets 5:40am"})
     lines = []
     with patch("scanner.vet.run_proc", return_value=(0, envelope, "")) as run:
-        out = _run_vet("p", [{"ticker": "X"}], VET_TOOLS,
-                       {"vet": {"enabled": True, "attempts": 2}}, tmp_path,
-                       label="1 candidates", progress=lines.append)
+        out, note = _run_vet("p", [{"ticker": "X"}], VET_TOOLS,
+                             {"vet": {"enabled": True, "attempts": 2}}, tmp_path,
+                             label="1 candidates", progress=lines.append)
     assert out is None
+    assert note.startswith("failed: Claude limit exhausted")
     assert run.call_count == 1  # no second attempt
     assert any("limit exhausted" in ln for ln in lines)
 
@@ -46,10 +49,11 @@ def test_transient_error_still_retries(tmp_path):
     envelope = json.dumps({"is_error": True, "result": "MCP server crashed"})
     with patch("scanner.vet.run_proc", return_value=(0, envelope, "")) as run, \
          patch("time.sleep"):
-        out = _run_vet("p", [{"ticker": "X"}], VET_TOOLS,
-                       {"vet": {"enabled": True, "attempts": 2}}, tmp_path,
-                       label="1 candidates", progress=lambda *_: None)
+        out, note = _run_vet("p", [{"ticker": "X"}], VET_TOOLS,
+                             {"vet": {"enabled": True, "attempts": 2}}, tmp_path,
+                             label="1 candidates", progress=lambda *_: None)
     assert out is None
+    assert note.startswith("failed after 2 attempts")
     assert run.call_count == 2
 
 

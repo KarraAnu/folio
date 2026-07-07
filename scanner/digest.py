@@ -55,6 +55,13 @@ def render_scan_digest(conn, run_id: int, cfg: dict) -> tuple[str, str]:
         f"<td style='{_TD};color:#555'>{_e((c.get('theme') or '')[:70])}</td></tr>"
         for i, c in enumerate(cands, 1))
 
+    vetless = ""
+    if cands and all(c.get("vet_score") is None for c in cands):
+        reason = (run["vet_note"] if "vet_note" in run.keys() and run["vet_note"]
+                  else "vet did not run")
+        vetless = (f"<p style='color:#b45309;font-size:13px'>⚠️ No judge verdicts — "
+                   f"{_e(reason)}. Ranked by media score.</p>")
+
     watch = db.conviction_watchlist(conn, cfg.get("watchlist", {}).get("window_days", 14))
     watch_html = ""
     if watch:
@@ -73,7 +80,7 @@ def render_scan_digest(conn, run_id: int, cfg: dict) -> tuple[str, str]:
 <p style="color:#555;font-size:13px">{run['item_count']} items ({run['new_item_count']} new),
 {run['shortlist_count']} shortlisted, {len(cands)} candidates.
 Ranked by judge score. Not investment advice.</p>
-{watch_html}
+{vetless}{watch_html}
 <table style="border-collapse:collapse;width:100%">
 <tr><th style="{_TH}">#</th><th style="{_TH}">Ticker</th><th style="{_TH}">Judge</th>
 <th style="{_TH}">Verdict</th><th style="{_TH}">Theme</th></tr>

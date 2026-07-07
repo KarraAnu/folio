@@ -154,7 +154,8 @@ def _run(cfg, conn, progress, dry_run, cancel, run_id, stage) -> int | None:
     # stock_assist MCP server and issues a per-candidate verdict (VETTING.md)
     stage("vet")
     from .vet import vet_candidates
-    vet_candidates(candidates, cfg, progress=progress, cancel=cancel)
+    vet_note = vet_candidates(candidates, cfg, progress=progress, cancel=cancel)
+    db.set_run_status(conn, run_id, vet_note=vet_note)
 
     stage("report")
     recurring = db.prior_tickers(conn, run_id)

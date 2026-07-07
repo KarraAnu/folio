@@ -109,18 +109,22 @@ def _mcp_config(sa_path: Path) -> dict:
 
 
 def vet_candidates(candidates: list[dict], cfg: dict, progress=print,
-                   cancel: CancelToken | None = None) -> None:
+                   cancel: CancelToken | None = None) -> str:
     """Attach vet_verdict / vet_note / vet_numbers to candidates in place.
 
     Degrades gracefully: on any failure the candidates simply carry no verdict.
+    Returns a status note ("ok: …" / "skipped: …" / "failed: …") that the
+    pipeline persists on the run, so the UI can say WHY verdicts are missing.
     """
     vcfg = cfg.get("vet", {})
-    if not vcfg.get("enabled", False) or not candidates:
-        return
+    if not vcfg.get("enabled", False):
+        return "skipped: vet disabled in config"
+    if not candidates:
+        return "skipped: no candidates"
     sa_path = Path(cfg.get("stock_assist", {}).get("path", "~/stock_assist")).expanduser()
     if not (sa_path / "server.py").exists():
-        progress("  vet: stock_assist server.py not found — skipping vetting pass")
-        return
+        progress(f"  vet: no server.py at {sa_path} — skipping vetting pass")
+        return f"skipped: stock_assist server.py not found at {sa_path} — check [stock_assist].path"
 
     brief = [
         {
@@ -145,11 +149,11 @@ def vet_candidates(candidates: list[dict], cfg: dict, progress=print,
         }
         for c in candidates
     ]
-    result = _run_vet(VET_PROMPT, brief, VET_TOOLS, cfg, sa_path,
-                      label=f"{len(brief)} candidates", progress=progress,
-                      cancel=cancel)
+    result, note = _run_vet(VET_PROMPT, brief, VET_TOOLS, cfg, sa_path,
+                            label=f"{len(brief)} candidates", progress=progress,
+                            cancel=cancel)
     if result is None:
-        return
+        return note
 
     by_ticker = {}
     for v in result.get("vettings", []):
@@ -171,16 +175,18 @@ def vet_candidates(candidates: list[dict], cfg: dict, progress=print,
             c["vet_score"] = round(max(0.0, min(10.0, float(score))), 1)
         hit += 1
     progress(f"  vet: verdicts for {hit}/{len(candidates)} candidates")
+    return f"ok: verdicts for {hit}/{len(candidates)}"
 
 
 def _run_vet(prompt: str, brief: list[dict], tools: list[str], cfg: dict,
              sa_path, label: str, progress=print,
-             cancel: CancelToken | None = None) -> dict | None:
+             cancel: CancelToken | None = None) -> tuple[dict | None, str]:
     """Launch a claude -p vetting call with the stock-eval MCP server.
 
     A whole run's verdicts ride on this one call, so a transient claude -p / MCP
     failure would otherwise wipe every verdict — retry once with a short backoff.
-    Returns None only if both attempts fail.
+    Returns (result, status_note); result is None only when all attempts failed,
+    and the note says why (persisted on the run so the UI can explain).
     """
     import time
 
@@ -206,14 +212,14 @@ def _run_vet(prompt: str, brief: list[dict], tools: list[str], cfg: dict,
                 timeout=vcfg.get("timeout_seconds", 900), cancel=cancel)
             if returncode != 0:
                 raise RuntimeError(f"claude -p exit {returncode}: {stderr[:300]}")
-            return parse_claude_output(stdout)
+            return parse_claude_output(stdout), "ok"
         except ScanAborted:
             raise
         except ClaudeQuotaError as e:
             # a hard subscription limit — a 5s retry can't help (run 11's real cause)
             progress(f"  vet: Claude limit exhausted ({e}) — no verdicts this pass; "
                      "re-run after the limit resets")
-            return None
+            return None, f"failed: Claude limit exhausted ({e})"
         except Exception as e:
             last_err = e
             progress(f"  vet: attempt {attempt} failed ({e})")
@@ -223,7 +229,7 @@ def _run_vet(prompt: str, brief: list[dict], tools: list[str], cfg: dict,
             os.unlink(mcp_path)
     progress(f"  vet: FAILED after {attempts} attempts ({last_err}) — "
              f"candidates ranked by media score this run; re-run to get verdicts")
-    return None
+    return None, f"failed after {attempts} attempts: {last_err}"
 
 
 # --- holdings evaluation (Phase 2) ---
@@ -278,9 +284,9 @@ def vet_holdings(briefs: list[dict], cash: float, book: dict, cfg: dict,
                        ("concentration", "sector_weights", "distress_census",
                         "earnings_within_14d") if k in book}}
     prompt = HOLDINGS_PROMPT + json.dumps(header, indent=1) + "\n\nHOLDINGS:\n"
-    result = _run_vet(prompt, briefs, HOLDINGS_TOOLS, cfg, sa_path,
-                      label=f"{len(briefs)} holdings", progress=progress,
-                      cancel=cancel)
+    result, _note = _run_vet(prompt, briefs, HOLDINGS_TOOLS, cfg, sa_path,
+                             label=f"{len(briefs)} holdings", progress=progress,
+                             cancel=cancel)
     if result is None:
         return []
 

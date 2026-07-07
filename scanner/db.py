@@ -14,7 +14,8 @@ CREATE TABLE IF NOT EXISTS runs (
     new_item_count INTEGER DEFAULT 0,
     shortlist_count INTEGER DEFAULT 0,
     status TEXT,                       -- running | complete | aborted | failed
-    stage TEXT                         -- current pipeline stage while running
+    stage TEXT,                        -- current pipeline stage while running
+    vet_note TEXT                      -- vet status: "ok: …" | "skipped: …" | "failed: …"
 );
 CREATE TABLE IF NOT EXISTS items (
     id INTEGER PRIMARY KEY,
@@ -170,6 +171,8 @@ def _migrate_add_columns(conn: sqlite3.Connection):
         # pre-v3 rows: a missing finished_at meant the run died mid-flight
         conn.execute("UPDATE runs SET status = CASE WHEN finished_at IS NULL "
                      "THEN 'failed' ELSE 'complete' END")
+    if "vet_note" not in rcols:
+        conn.execute("ALTER TABLE runs ADD COLUMN vet_note TEXT")
     conn.commit()
 
 
@@ -200,12 +203,15 @@ def finish_run(conn, run_id: int, item_count: int, new_item_count: int, shortlis
     conn.commit()
 
 
-def set_run_status(conn, run_id: int, status: str | None = None, stage: str | None = None):
-    """Update the live status/stage of a run (abort/fail marking, stage progress)."""
+def set_run_status(conn, run_id: int, status: str | None = None,
+                   stage: str | None = None, vet_note: str | None = None):
+    """Update the live status/stage/vet-note of a run."""
     if status is not None:
         conn.execute("UPDATE runs SET status=? WHERE id=?", (status, run_id))
     if stage is not None:
         conn.execute("UPDATE runs SET stage=? WHERE id=?", (stage, run_id))
+    if vet_note is not None:
+        conn.execute("UPDATE runs SET vet_note=? WHERE id=?", (vet_note, run_id))
     conn.commit()
 
 
