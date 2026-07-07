@@ -91,15 +91,23 @@ def evaluate_holdings(conn, cfg: dict, progress: Callable[[str], None] = print,
         cancel.check()
     with ThreadPoolExecutor(max_workers=8) as pool:
         catalysts = list(pool.map(lambda h: _recent_catalysts(sa, h["ticker"]), holdings))
+    prior = db.latest_holding_evals(conn)  # judgment memory: the judge's last calls
     briefs = []
     for i, (h, cats) in enumerate(zip(holdings, catalysts), 1):
         progress(f"  {h['ticker']}: {len(cats)} recent headlines pulled")
-        briefs.append({
+        brief = {
             "ticker": h["ticker"],
             "qty": h["qty"],
             "cost_basis": h["cost_basis"],
             "recent_catalysts": cats,
-        })
+        }
+        pe = prior.get(h["ticker"])
+        if pe:
+            brief["prior_eval"] = {"date": (pe.get("evaluated_at") or "")[:10],
+                                   "action": pe.get("action"),
+                                   "score": pe.get("score"),
+                                   "note": pe.get("note")}
+        briefs.append(brief)
     progress(f"@stage news {len(holdings)}/{len(holdings)}")
 
     progress("@stage vet")

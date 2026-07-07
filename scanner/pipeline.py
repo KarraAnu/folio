@@ -154,7 +154,16 @@ def _run(cfg, conn, progress, dry_run, cancel, run_id, stage) -> int | None:
     # stock_assist MCP server and issues a per-candidate verdict (VETTING.md)
     stage("vet")
     from .vet import vet_candidates
-    vet_note = vet_candidates(candidates, cfg, progress=progress, cancel=cancel)
+    # judgment memory: the judge's own latest verdict per repeat ticker —
+    # reasoning for continuity; its numbers are stale by definition
+    prior = db.prior_judgments(conn, [c["ticker"] for c in candidates], run_id)
+    if prior:
+        progress(f"  vet: prior judgments found for {len(prior)} repeat ticker(s)")
+    for c in candidates:
+        if c["ticker"] in prior:
+            c.setdefault("enrichment", {})["prior_judgment"] = prior[c["ticker"]]
+    vet_note = vet_candidates(candidates, cfg, progress=progress, cancel=cancel,
+                              prior=prior)
     db.set_run_status(conn, run_id, vet_note=vet_note)
 
     stage("report")

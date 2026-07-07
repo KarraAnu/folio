@@ -301,6 +301,34 @@ def prior_tickers(conn, before_run: int) -> set[str]:
     return {r["ticker"] for r in rows}
 
 
+def prior_judgments(conn, tickers: list[str], before_run: int) -> dict[str, dict]:
+    """Latest prior judge verdict per ticker — long-term judgment memory.
+
+    Returns reasoning the judge may reuse for continuity; the key numbers are
+    AS OF THAT DATE and must never be cited as current facts."""
+    if not tickers:
+        return {}
+    ph = ",".join("?" * len(tickers))
+    rows = conn.execute(
+        f"""SELECT c.ticker, c.run_id, c.vet_verdict, c.vet_score, c.vet_note,
+                   c.vet_numbers, r.started_at
+            FROM candidates c JOIN runs r ON r.id = c.run_id
+            WHERE c.run_id < ? AND c.vet_verdict IS NOT NULL AND c.ticker IN ({ph})
+            ORDER BY c.run_id""",
+        [before_run, *tickers],
+    ).fetchall()
+    out = {}
+    for r in rows:  # ascending run order — the last write per ticker is the latest
+        out[r["ticker"]] = {
+            "date": (r["started_at"] or "")[:10],
+            "verdict": r["vet_verdict"],
+            "score": r["vet_score"],
+            "note": r["vet_note"],
+            "key_numbers_then": json.loads(r["vet_numbers"] or "[]"),
+        }
+    return out
+
+
 def prior_theme_summaries(conn, before_run: int, limit: int = 40) -> list[dict]:
     """Recent themes for the novelty-memory prompt: name, last seen, best scores."""
     rows = conn.execute(

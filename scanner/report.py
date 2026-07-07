@@ -94,11 +94,14 @@ def render(candidates: list[dict], run_id: int, recurring: set[str],
         if c.get("vet_verdict"):
             badge = {"supported": "✅ SUPPORTED", "mixed": "🟡 MIXED",
                      "contradicted": "❌ CONTRADICTED"}[c["vet_verdict"]]
+            pj = e.get("prior_judgment")
+            prev = (f", prev {pj['verdict']} {pj['score']} on {pj['date']}"
+                    if pj and pj.get("score") is not None else "")
             if c.get("vet_bull"):
                 lines.append(f"**Bull:** {c['vet_bull']}  ")
             if c.get("vet_bear"):
                 lines.append(f"**Bear:** {c['vet_bear']}  ")
-            lines.append(f"**Judge** ({badge}): {c.get('vet_note', '')}")
+            lines.append(f"**Judge** ({badge}{prev}): {c.get('vet_note', '')}")
             if c.get("vet_numbers"):
                 lines.append("  — " + " · ".join(c["vet_numbers"]))
             lines.append("")

@@ -45,6 +45,15 @@ corroboration; heavy social attention, mention spikes, or a gain already logged 
 CROWDING — bear-side evidence the idea may already be priced in, to be verified against
 valuation and momentum via the tools. Signals are context, never proof.
 
+Some candidates carry "prior_judgment" — YOUR OWN verdict on this ticker from an earlier
+scan, with its key numbers AS OF THAT DATE. Use it for continuity, never as data:
+- NEVER cite its numbers as current facts — the single analyze_stocks batch re-pulls
+  everything fresh; trust only tool results for values.
+- Focus drill-downs on what may have CHANGED since that judgment instead of
+  re-investigating what it already settled.
+- Treat the new score as a REVISION: if it moves more than ~1 point from the prior
+  score, the note must name what changed to justify the move. Do not drift for free.
+
 The theme_status is a real signal the tools cannot see, so factor it into the judgment:
 "escalating" means the idea has recurred across scans AND is accelerating (sustained,
 building demand — a point in the bull's favor); "recurring" means it keeps reappearing
@@ -109,7 +118,8 @@ def _mcp_config(sa_path: Path) -> dict:
 
 
 def vet_candidates(candidates: list[dict], cfg: dict, progress=print,
-                   cancel: CancelToken | None = None) -> str:
+                   cancel: CancelToken | None = None,
+                   prior: dict[str, dict] | None = None) -> str:
     """Attach vet_verdict / vet_note / vet_numbers to candidates in place.
 
     Degrades gracefully: on any failure the candidates simply carry no verdict.
@@ -126,6 +136,7 @@ def vet_candidates(candidates: list[dict], cfg: dict, progress=print,
         progress(f"  vet: no server.py at {sa_path} — skipping vetting pass")
         return f"skipped: stock_assist server.py not found at {sa_path} — check [stock_assist].path"
 
+    prior = prior or {}
     brief = [
         {
             "ticker": c["ticker"],
@@ -146,6 +157,9 @@ def vet_candidates(candidates: list[dict], cfg: dict, progress=print,
             # cross-channel activity: attention = crowding caution, insider/
             # congress buys = corroboration (see prompt guidance)
             "ticker_signals": c.get("signals", []),
+            # the judge's own latest verdict on this ticker (continuity, not data)
+            **({"prior_judgment": prior[c["ticker"]]}
+               if c["ticker"] in prior else {}),
         }
         for c in candidates
     ]
@@ -251,6 +265,11 @@ its balance sheet. Then decide an ACTION for a holder (not a new buyer):
   recommend add when conviction is genuinely high)
 - "trim": the thesis or numbers have deteriorated, or a recent catalyst is a real negative
   — reduce/exit even at a loss vs cost basis if the forward case is broken
+
+Holdings may carry "prior_eval" — YOUR OWN previous call on this position. Use it for
+continuity, never as data: never cite its numbers as current (re-pull via tools); focus
+on what CHANGED since; if the action or score moves meaningfully from the prior call,
+the note must say what changed.
 
 Judge on the FORWARD case, not the paper gain/loss — being up doesn't mean add, being down
 doesn't mean trim. Every number you cite must come from a tool result.

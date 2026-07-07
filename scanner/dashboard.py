@@ -239,7 +239,9 @@ function renderCands() {
           : c.is_new ? ' <span class="new">new</span>' : ''}</td>
       <td>${esc(c.company)}<br><span class="thesis">${esc(c.meta)}</span></td>
       <td>${esc(c.theme)}</td>
-      <td class="score">${c.vet_score != null ? c.vet_score : "—"}</td>
+      <td class="score">${c.vet_score != null ? c.vet_score : "—"}${
+        c.prior_judgment && c.prior_judgment.score != null
+          ? `<br><span class="sub" title="the judge's prior verdict on ${esc(c.prior_judgment.date)}">prev ${c.prior_judgment.score}</span>` : ""}</td>
       <td>${c.vet_verdict ? (VERDICT_BADGE[c.vet_verdict] + " " + c.vet_verdict) : "—"}</td>
       <td>${c.composite ?? "?"}</td>
       <td>${c.novelty ?? ""}</td><td>${c.demand ?? ""}</td><td>${c.upside ?? ""}</td>
@@ -516,6 +518,7 @@ def build_data(conn) -> dict:
             "numbers": e.get("scorecard_facts", []),
             "battery_notes": e.get("battery_notes", []),
             "signals": e.get("signals", []),
+            "prior_judgment": e.get("prior_judgment"),
             "vet_verdict": d.get("vet_verdict"),
             "vet_score": d.get("vet_score"),
             "vet_note": d.get("vet_note"),
