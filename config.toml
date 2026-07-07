@@ -43,9 +43,10 @@ timeout_seconds = 900
 attempts = 2       # retries for transient failures (session-limit errors never retry)
 
 [stock_assist]
-# deterministic numbers layer (github.com/KarraAnu/stock_assist, cloned locally)
+# deterministic numbers layer (github.com/KarraAnu/stock_assist, moved locally
+# to ~/stock_assist_legacy when the scanner took over the ~/stock_assist path)
 enabled = true
-path = "~/stock_assist"
+path = "~/stock_assist_legacy"
 theme_peers = 5    # ETF-mapped peers per theme (0 disables expand_theme calls)
 
 [signals]

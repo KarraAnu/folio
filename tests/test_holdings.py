@@ -37,8 +37,9 @@ def test_holding_eval_persist(tmp_path, monkeypatch):
     assert latest["MSFT"]["catalysts"] == ["news"]
 
 
-def test_vet_holdings_maps_actions(monkeypatch):
+def test_vet_holdings_maps_actions(monkeypatch, tmp_path):
     # patch the shared launcher to return a canned judge response
+    (tmp_path / "server.py").touch()   # self-contained fake numbers repo
     monkeypatch.setattr(vet, "_run_vet", lambda *a, **k: {"evals": [
         {"ticker": "MSFT", "action": "add", "score": 8, "bull": "b", "bear": "r",
          "note": "n", "key_numbers": ["fwd P/E: 30"]},
@@ -48,8 +49,7 @@ def test_vet_holdings_maps_actions(monkeypatch):
     briefs = [{"ticker": "MSFT", "recent_catalysts": ["hi"]},
               {"ticker": "CEG", "recent_catalysts": []},
               {"ticker": "BAD", "recent_catalysts": []}]
-    cfg = {"vet": {"enabled": True}, "stock_assist": {"path": "~/stock_assist"}}
-    # server.py exists in the real clone; guard for CI where it may not
+    cfg = {"vet": {"enabled": True}, "stock_assist": {"path": str(tmp_path)}}
     out = vet.vet_holdings(briefs, 1000.0, {}, cfg, progress=lambda *_: None)
     by = {e["ticker"]: e for e in out}
     assert by["MSFT"]["action"] == "add" and by["MSFT"]["score"] == 8.0
