@@ -106,6 +106,7 @@ TEMPLATE = """<!DOCTYPE html>
   <div class="tabs">
     <div class="tab active" data-tab="candidates">Candidates</div>
     <div class="tab" data-tab="leaderboard">Leaderboard</div>
+    <div class="tab" data-tab="insider">Insider</div>
     <div class="tab" data-tab="holdings">Holdings</div>
   </div>
 </header>
@@ -156,6 +157,27 @@ TEMPLATE = """<!DOCTYPE html>
       <th data-lk="ret_1m" title="Return 1 month after first flag">1m</th>
       <th data-lk="ret_3m" title="Return 3 months after first flag">3m</th>
       <th>Latest theme</th>
+    </tr></thead>
+    <tbody></tbody>
+  </table>
+</div>
+
+<div id="tab-insider" style="display:none">
+  <div class="barrow" style="margin:16px 0 6px">
+    <button id="insbtn" onclick="scanInsider()">Scan insider activity</button>
+    <span class="sub">stocks surfaced ONLY by insider buys (Form 4, ≤2-day lag) or congress
+      disclosures (30–45 days late by law) · top names judged against fresh numbers</span>
+  </div>
+  <table id="ins">
+    <thead><tr>
+      <th>Ticker</th>
+      <th title="insider = Form 4 filings; congress = STOCK Act disclosures">Source</th>
+      <th title="Who bought, total dollars, transaction window">Activity</th>
+      <th title="How stale the information is when it becomes public">Lag</th>
+      <th title="Deterministic activity score (buyers, roles, dollars)">Activity&nbsp;score</th>
+      <th title="Judge conviction after checking the numbers (top names only)">Judge</th>
+      <th>Verdict</th>
+      <th>Details</th>
     </tr></thead>
     <tbody></tbody>
   </table>
@@ -364,10 +386,14 @@ function appendLog(line) {              // called from Python during a scan
 // ---- stage progress strip ----
 const SCAN_STAGES = ["sources","signals","shortlist","content","extract","merge","numbers","vet","report"];
 const HOLD_STAGES = ["news","vet"];
-let stageT0 = null, stageTimer = null;
+const INS_STAGES = ["fetch","rank","vet"];
+let stageT0 = null, stageTimer = null, stageList = null;
 function setStage(s) {                  // called from Python: "extract 2/3", "vet", ...
   const base = s.split(" ")[0];
-  const list = SCAN_STAGES.includes(base) ? SCAN_STAGES : HOLD_STAGES;
+  // the active run kind pins its strip ("vet" appears in several lists)
+  const list = (stageList && stageList.includes(base)) ? stageList
+    : SCAN_STAGES.includes(base) ? SCAN_STAGES
+    : INS_STAGES.includes(base) ? INS_STAGES : HOLD_STAGES;
   const idx = list.indexOf(base);
   const el = document.getElementById("stages");
   el.style.display = "flex";
@@ -377,7 +403,8 @@ function setStage(s) {                  // called from Python: "extract 2/3", "v
     + '<span class="sub" id="elapsed"></span>';
   tickElapsed();
 }
-function startProgress() {
+function startProgress(list) {
+  stageList = list || null;
   stageT0 = Date.now();
   if (stageTimer) clearInterval(stageTimer);
   stageTimer = setInterval(tickElapsed, 1000);
@@ -403,7 +430,7 @@ function setRunning(b) { runbtn.disabled = b; runbtn.textContent = b ? "Scanning
 async function runScan() {
   if (!window.pywebview) { alert("Run scan works in the desktop app (uv run scanner app)."); return; }
   setRunning(true); logEl.textContent = ""; logwrap.style.display = "block";
-  startProgress(); setStage("sources");
+  startProgress(SCAN_STAGES); setStage("sources");
   try { await pywebview.api.run_scan(); }
   catch (e) { appendLog("error: " + e); setRunning(false); stopProgress(); }
 }
@@ -421,12 +448,61 @@ async function refresh() {
 function renderTab(name) {
   document.querySelectorAll(".tab").forEach(t =>
     t.classList.toggle("active", t.dataset.tab === name));
-  for (const pane of ["candidates", "leaderboard", "holdings"])
+  for (const pane of ["candidates", "leaderboard", "insider", "holdings"])
     document.getElementById("tab-" + pane).style.display = name === pane ? "" : "none";
   if (name === "holdings") loadHoldings();
+  if (name === "insider") loadInsider();
 }
 document.querySelectorAll(".tab").forEach(t =>
   t.addEventListener("click", () => renderTab(t.dataset.tab)));
+
+// ---- insider channel (app only) ----
+const insbtn = document.getElementById("insbtn");
+async function loadInsider() {
+  if (!window.pywebview) {
+    document.querySelector("#ins tbody").innerHTML =
+      '<tr><td colspan="8" class="empty">Insider scans live in the desktop app (uv run scanner app).</td></tr>';
+    return;
+  }
+  renderInsider((await pywebview.api.get_insider()).rows || []);
+}
+function renderInsider(rows) {
+  document.querySelector("#ins tbody").innerHTML = rows.length ? rows.map(r => `
+    <tr>
+      <td>${tickerLink(r.ticker)}</td>
+      <td>${r.source === "insider" ? "🏢 insider" : "🏛️ congress"}</td>
+      <td class="thesis">${esc(r.details || "")}</td>
+      <td>${r.disclosure_lag_days != null
+            ? `<span class="flag">~${Math.round(r.disclosure_lag_days)}d late</span>`
+            : '<span class="new">≤2d</span>'}</td>
+      <td>${r.det_score ?? ""}</td>
+      <td class="score">${r.vet_score != null ? r.vet_score : "—"}</td>
+      <td>${r.vet_verdict ? (VERDICT_BADGE[r.vet_verdict] + " " + r.vet_verdict) : "—"}</td>
+      <td>${r.vet_verdict ? `<details><summary>bull / bear / judge</summary>
+        ${r.vet_bull ? `<div class="thesis"><b>Bull:</b> ${esc(r.vet_bull)}</div>` : ""}
+        ${r.vet_bear ? `<div class="thesis"><b>Bear:</b> ${esc(r.vet_bear)}</div>` : ""}
+        <div class="thesis"><b>Judge:</b> ${esc(r.vet_note || "")}${
+          (r.vet_numbers || []).length ? " — " + esc(r.vet_numbers.join(" · ")) : ""}</div>
+        <div class="sub">buyers: ${esc((r.buyers || []).join(", "))}</div>
+      </details>` : '<span class="sub">not judged (below vet_top)</span>'}</td>
+    </tr>`).join("")
+    : '<tr><td colspan="8" class="empty">no insider scan yet — hit Scan insider activity</td></tr>';
+}
+async function scanInsider() {
+  if (!window.pywebview) { alert("Insider scans work in the desktop app."); return; }
+  insbtn.disabled = true; insbtn.textContent = "Scanning…";
+  logEl.textContent = ""; logwrap.style.display = "block";
+  startProgress(INS_STAGES); setStage("fetch");
+  try { await pywebview.api.scan_insider(); }
+  catch (e) { appendLog("error: " + e); insbtn.disabled = false;
+              insbtn.textContent = "Scan insider activity"; stopProgress(); }
+}
+function insiderDone(ok) {
+  insbtn.disabled = false; insbtn.textContent = "Scan insider activity";
+  stopProgress();
+  appendLog(ok ? "— insider scan complete —" : "— insider scan stopped —");
+  loadInsider();
+}
 
 // ---- holdings (app only) ----
 const ACTION = {hold: ["= HOLD", "var(--dim)"], add: ["+ ADD", "var(--green)"],
@@ -495,7 +571,7 @@ async function evaluateHoldings() {
   if (!window.pywebview) { alert("Evaluate works in the desktop app."); return; }
   evalbtn.disabled = true; evalbtn.textContent = "Evaluating…";
   logEl.textContent = ""; logwrap.style.display = "block";
-  startProgress(); setStage("news");
+  startProgress(HOLD_STAGES); setStage("news");
   try { await pywebview.api.evaluate_holdings(); }
   catch (e) { appendLog("error: " + e); evalbtn.disabled = false;
               evalbtn.textContent = "Evaluate holdings"; stopProgress(); }

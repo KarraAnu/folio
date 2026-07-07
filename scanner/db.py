@@ -91,6 +91,22 @@ CREATE TABLE IF NOT EXISTS ticker_mentions (
     doc_count INTEGER NOT NULL,        -- items mentioning the ticker this run
     PRIMARY KEY (run_id, ticker)
 );
+CREATE TABLE IF NOT EXISTS insider_candidates (
+    id INTEGER PRIMARY KEY,
+    batch_id INTEGER NOT NULL,         -- one insider scan
+    fetched_at TEXT NOT NULL,
+    ticker TEXT NOT NULL,
+    source TEXT NOT NULL,              -- insider | congress
+    det_score REAL,                    -- deterministic activity score
+    buyers TEXT DEFAULT '[]',
+    dollars REAL,
+    tx_window TEXT,                    -- first..last transaction date
+    disclosure_lag_days REAL,          -- congress only (STOCK Act lag)
+    details TEXT,
+    flag_price REAL, flag_date TEXT,   -- outcome tracking (backtest joins later)
+    vet_verdict TEXT, vet_score REAL, vet_note TEXT,
+    vet_bull TEXT, vet_bear TEXT, vet_numbers TEXT DEFAULT '[]'
+);
 CREATE TABLE IF NOT EXISTS holding_evals (
     id INTEGER PRIMARY KEY,
     ticker TEXT NOT NULL,
@@ -481,6 +497,48 @@ def leaderboard(conn) -> list[dict]:
         out.append(d)
     out.sort(key=lambda d: (d["latest_score"] is None,
                             -(d["latest_score"] or 0), -d["times_seen"]))
+    return out
+
+
+# --- insider channel (v4) ---
+
+def save_insider_batch(conn, batch_id: int, rows: list[dict]):
+    now = datetime.now(timezone.utc).isoformat()
+    conn.executemany(
+        """INSERT INTO insider_candidates
+           (batch_id, fetched_at, ticker, source, det_score, buyers, dollars,
+            tx_window, disclosure_lag_days, details, flag_date)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+        [(batch_id, now, r["ticker"], r["source"], r.get("det_score"),
+          json.dumps(r.get("buyers", [])), r.get("dollars"), r.get("tx_window"),
+          r.get("disclosure_lag_days"), r.get("details"), now)
+         for r in rows],
+    )
+    conn.commit()
+
+
+def update_insider_vet(conn, batch_id: int, ticker: str, fields: dict):
+    sets = ", ".join(f"{k}=?" for k in fields)
+    conn.execute(
+        f"UPDATE insider_candidates SET {sets} WHERE batch_id=? AND ticker=?",
+        [*fields.values(), batch_id, ticker],
+    )
+    conn.commit()
+
+
+def latest_insider_batch(conn) -> list[dict]:
+    """Rows from the most recent insider scan, judged first then by activity."""
+    rows = conn.execute(
+        """SELECT * FROM insider_candidates
+           WHERE batch_id = (SELECT MAX(batch_id) FROM insider_candidates)
+           ORDER BY (vet_score IS NULL), vet_score DESC, det_score DESC"""
+    ).fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        d["buyers"] = json.loads(d["buyers"] or "[]")
+        d["vet_numbers"] = json.loads(d["vet_numbers"] or "[]")
+        out.append(d)
     return out
 
 

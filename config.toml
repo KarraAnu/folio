@@ -68,6 +68,13 @@ enabled = true
 [watchlist]
 window_days = 14   # "supported" in 2+ runs within this window -> conviction pick
 
+[insider]
+# insider/congress purchase discovery — Insider tab or `scanner insider`
+lookback_days = 30    # Form 4 purchase window (server-side filtered, ~8 pages)
+min_dollars = 50000   # single-buyer noise floor; 2+ buyer clusters always kept
+keep_top = 25         # rows persisted/shown per scan
+vet_top = 5           # top names sent to the bull/bear/judge (one claude call)
+
 [prefilter]
 shortlist_size = 120
 recency_half_life_hours = 36

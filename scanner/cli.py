@@ -97,6 +97,13 @@ def email(run_id: int | None, send_holdings: bool):
 
 
 @main.command()
+def insider():
+    """Insider channel: fetch insider/congress purchases, rank, judge the top names."""
+    from .insider import scan_insider
+    scan_insider(db.connect(), load_config(), progress=_echo_progress)
+
+
+@main.command()
 def performance():
     """Backtest: fixed-horizon returns (2w/1m/3m) per candidate vs SPY (needs FMP key)."""
     from .backtest import HORIZONS, spy_returns, update_returns

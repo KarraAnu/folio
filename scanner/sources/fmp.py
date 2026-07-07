@@ -130,6 +130,45 @@ def fetch_stock_list() -> list[tuple[str, str]]:
             for d in data if d.get("symbol")]
 
 
+def fetch_insider_purchases(lookback_days: int = 30, max_pages: int = 10) -> list[dict]:
+    """Raw open-market insider purchase filings (Form 4, P-Purchase) within the
+    lookback window. Server-side filtered — purchases are ~5-10% of filings, so
+    a few pages cover weeks."""
+    if not fmp_api_key():
+        return []
+    from datetime import datetime, timedelta, timezone
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=lookback_days)).strftime("%Y-%m-%d")
+    out: list[dict] = []
+    with httpx.Client(timeout=20) as client:
+        for page in range(max_pages):
+            data = _get(client, "/stable/insider-trading/search", quiet=True,
+                        transactionType="P-Purchase", page=page, limit=100)
+            if not isinstance(data, list) or not data:
+                break
+            out.extend(d for d in data if (d.get("filingDate") or "") >= cutoff)
+            if (data[-1].get("filingDate") or "") < cutoff:
+                break
+    return out
+
+
+def fetch_congress_purchases(pages: int = 2) -> list[dict]:
+    """Recent senate + house PURCHASE disclosures (STOCK Act filings — note the
+    30-45 day legal disclosure lag)."""
+    if not fmp_api_key():
+        return []
+    out: list[dict] = []
+    with httpx.Client(timeout=20) as client:
+        for chamber, path in (("senate", "/stable/senate-latest"),
+                              ("house", "/stable/house-latest")):
+            for page in range(pages):
+                data = _get(client, path, quiet=True, page=page, limit=100)
+                if not isinstance(data, list) or not data:
+                    break
+                out.extend({**d, "chamber": chamber} for d in data
+                           if "purchase" in str(d.get("type", "")).lower())
+    return out
+
+
 def fetch_signals(cfg: dict) -> list[dict]:
     """Ticker-first activity signals from FMP endpoints already on the plan:
     insider-buy clusters, congress (senate+house) purchases, biggest gainers."""

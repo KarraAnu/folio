@@ -124,6 +124,43 @@ headlines. Advisory only — not investment advice.</p>
     return subject, body
 
 
+def render_insider_digest(conn, cfg: dict) -> tuple[str, str]:
+    """(subject, html_body) for the latest insider scan."""
+    rows = db.latest_insider_batch(conn)
+    judged = [r for r in rows if r.get("vet_verdict")]
+    subject = (f"Insider scan — {len(judged)} judged of {len(rows)} "
+               f"({sum(1 for r in rows if r['source'] == 'insider')} insider / "
+               f"{sum(1 for r in rows if r['source'] == 'congress')} congress)")
+    body_rows = ""
+    for r in rows[:15]:
+        lag = (f"{r['disclosure_lag_days']:.0f}d late"
+               if r.get("disclosure_lag_days") is not None else "≤2d")
+        body_rows += (
+            f"<tr><td style='{_TD}'><b>{_e(r['ticker'])}</b></td>"
+            f"<td style='{_TD}'>{_e(r['source'])} <span style='color:#999'>({lag})</span></td>"
+            f"<td style='{_TD}'>{r['vet_score'] if r.get('vet_score') is not None else '—'}"
+            f" {_BADGE.get(r.get('vet_verdict'), '')}</td>"
+            f"<td style='{_TD};color:#555'>{_e((r.get('vet_note') or r.get('details') or '')[:90])}</td></tr>")
+    body = f"""<div style="font-family:-apple-system,'Segoe UI',sans-serif;max-width:640px">
+<h2 style="margin-bottom:4px">Insider activity scan</h2>
+<p style="color:#555;font-size:13px">Stocks surfaced ONLY by insider (Form 4, ≤2-day lag)
+or congress (30-45 day disclosure lag) buying; top names judged against fresh numbers.
+Not investment advice.</p>
+<table style="border-collapse:collapse;width:100%">
+<tr><th style="{_TH}">Ticker</th><th style="{_TH}">Source</th><th style="{_TH}">Judge</th>
+<th style="{_TH}">Call / activity</th></tr>
+{body_rows}
+</table>
+</div>"""
+    return subject, body
+
+
+def maybe_email_insider(conn, cfg: dict, progress=print) -> bool:
+    if not email_enabled(cfg):
+        return False
+    return send_email(*render_insider_digest(conn, cfg), progress=progress)
+
+
 def send_email(subject: str, html_body: str, progress=print) -> bool:
     creds = _creds()
     if not creds:

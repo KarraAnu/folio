@@ -113,6 +113,43 @@ class Api:
             if self._window:
                 self._window.evaluate_js(f"holdingsDone({json.dumps(ok)})")
 
+    # --- insider channel (v4) ---
+    def get_insider(self):
+        conn = db.connect()
+        try:
+            return {"rows": db.latest_insider_batch(conn)}
+        finally:
+            conn.close()
+
+    def scan_insider(self):
+        if self._running:
+            return {"started": False, "reason": "busy"}
+        self._running = True
+        self._cancel = CancelToken()
+        threading.Thread(target=self._insider_worker, daemon=True).start()
+        return {"started": True}
+
+    def _insider_worker(self):
+        from .cancel import ScanAborted
+        from .insider import scan_insider
+        ok = True
+        conn = db.connect()
+        try:
+            scan_insider(conn, load_config(), progress=self._push,
+                         cancel=self._cancel)
+        except ScanAborted:
+            self._push("insider scan aborted")
+            ok = False
+        except Exception as e:  # noqa: BLE001
+            self._push(f"insider scan error: {e}")
+            ok = False
+        finally:
+            conn.close()
+            self._running = False
+            self._cancel = None
+            if self._window:
+                self._window.evaluate_js(f"insiderDone({json.dumps(ok)})")
+
     # --- actions ---
     def run_scan(self):
         if self._running:

@@ -225,7 +225,9 @@ def _run_vet(prompt: str, brief: list[dict], tools: list[str], cfg: dict,
                 cmd, prompt + json.dumps(brief, indent=1),
                 timeout=vcfg.get("timeout_seconds", 900), cancel=cancel)
             if returncode != 0:
-                raise RuntimeError(f"claude -p exit {returncode}: {stderr[:300]}")
+                # stderr can be empty on nonzero exit — the envelope may be on stdout
+                err = stderr.strip() or stdout.strip()[-300:] or "(no output)"
+                raise RuntimeError(f"claude -p exit {returncode}: {err[:300]}")
             return parse_claude_output(stdout), "ok"
         except ScanAborted:
             raise
