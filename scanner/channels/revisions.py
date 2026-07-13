@@ -74,7 +74,10 @@ def sweep(conn, cfg: dict, progress=print) -> list[dict]:
         if r90 is None or r90 < min_rev:
             continue
         pt = m.get("pt_momentum_pct") or 0
-        score = 3.0 + r90 / 4 + max(0, (r30 or 0)) / 4 + max(0, pt) / 5
+        # clamp scoring inputs: tiny-base EPS flips produce +5000% "revisions"
+        # that would own the channel's rank — informative, not 50x better
+        score = (3.0 + min(r90, 100) / 4 + max(0, min(r30 or 0, 100)) / 4
+                 + max(0, min(pt, 50)) / 5)
         why = f"consensus EPS revised {r90:+.0f}% (90d)"
         if r30 is not None:
             why += f", {r30:+.0f}% (30d)"
