@@ -28,7 +28,7 @@ def run_sweep(cfg: dict, conn, progress: Callable[[str], None] = print,
         db.set_run_status(conn, run_id, stage=name)
 
     try:
-        return _run(cfg, conn, progress, run_id, stage)
+        return _run(cfg, conn, progress, run_id, stage, cancel)
     except ScanAborted:
         db.set_run_status(conn, run_id, status="aborted")
         progress("sweep aborted — pool keeps whatever landed")
@@ -38,7 +38,7 @@ def run_sweep(cfg: dict, conn, progress: Callable[[str], None] = print,
         raise
 
 
-def _run(cfg, conn, progress, run_id, stage) -> int:
+def _run(cfg, conn, progress, run_id, stage, cancel=None) -> int:
     from .prefilter import term_doc_counts
 
     stage("universe")
@@ -59,17 +59,28 @@ def _run(cfg, conn, progress, run_id, stage) -> int:
     # extraction over them happens at judgment time
     stage("media")
     from .pipeline import SOURCES
-    from concurrent.futures import ThreadPoolExecutor
+    from concurrent.futures import ThreadPoolExecutor, as_completed
     items = []
-    with ThreadPoolExecutor(max_workers=len(SOURCES)) as pool:
-        futures = {name: pool.submit(fetch, cfg) for name, fetch in SOURCES.items()}
-        for name, fut in futures.items():
+    # abort must not wait out a hung fetch: check cancel per completion, cap the
+    # whole stage, and never block shutdown on stragglers
+    pool = ThreadPoolExecutor(max_workers=len(SOURCES))
+    futures = {pool.submit(fetch, cfg): name for name, fetch in SOURCES.items()}
+    try:
+        for fut in as_completed(futures, timeout=180):
+            if cancel:
+                cancel.check()
+            name = futures[fut]
             try:
                 fetched = fut.result()
                 progress(f"{name}: {len(fetched)} items")
                 items.extend(fetched)
             except Exception as e:
                 progress(f"{name}: FAILED ({e}) — continuing")
+    except TimeoutError:
+        hung = ", ".join(n for f, n in futures.items() if not f.done())
+        progress(f"media: {hung} still fetching after 180s — continuing without")
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
     new_count = db.upsert_items(conn, run_id, items)
     progress(f"media: {len(items)} items ({new_count} new) accumulated for judgment")
     db.save_term_stats(conn, run_id, term_doc_counts(items))
@@ -79,7 +90,7 @@ def _run(cfg, conn, progress, run_id, stage) -> int:
 
     stage("pead")
     rows = pead.sweep(conn, cfg, progress)
-    counts["pead"] = db.upsert_pending(conn, rows)
+    counts["pead"] = db.upsert_pending(conn, rows, run_id)
     progress(f"pead: {len(rows)} beats surfaced ({counts['pead']} new)")
 
     stage("insider")
@@ -104,17 +115,17 @@ def _run(cfg, conn, progress, run_id, stage) -> int:
               "payload": {k: r[k] for k in ("source", "buyers", "dollars",
                                             "tx_window", "disclosure_lag_days")}}
              for r in ins[:10] + cong[:4]]
-    counts["insider"] = db.upsert_pending(conn, irows)
+    counts["insider"] = db.upsert_pending(conn, irows, run_id)
     progress(f"insider: {len(irows)} surfaced ({counts['insider']} new)")
 
     stage("revisions")
-    rows = revisions.sweep(conn, cfg, progress)
-    counts["revisions"] = db.upsert_pending(conn, rows)
+    rows = revisions.sweep(conn, cfg, progress, cancel)
+    counts["revisions"] = db.upsert_pending(conn, rows, run_id)
     progress(f"revisions: {len(rows)} surfaced ({counts['revisions']} new)")
 
     stage("screen")
     rows = screen.sweep(conn, cfg, progress)
-    counts["screen"] = db.upsert_pending(conn, rows)
+    counts["screen"] = db.upsert_pending(conn, rows, run_id)
     progress(f"screen: {len(rows)} surfaced ({counts['screen']} new)")
 
     stage("pool")

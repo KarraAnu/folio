@@ -291,6 +291,8 @@ def _run_vet(prompt: str, brief: list[dict], tools: list[str], cfg: dict,
     """
     import time
 
+    from . import llmlog
+
     vcfg = cfg.get("vet", {})
     allowed = ",".join(f"mcp__stock-eval__{t}" for t in tools)
     attempts = vcfg.get("attempts", 2)
@@ -299,6 +301,8 @@ def _run_vet(prompt: str, brief: list[dict], tools: list[str], cfg: dict,
         with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
             json.dump(_mcp_config(sa_path), f)
             mcp_path = f.name
+        full_input = prompt + json.dumps(brief, indent=1)
+        t0, stdout = time.monotonic(), ""
         try:
             cmd = [claude_bin(), "-p", "--output-format", "json",
                    "--mcp-config", mcp_path, "--strict-mcp-config",
@@ -309,22 +313,33 @@ def _run_vet(prompt: str, brief: list[dict], tools: list[str], cfg: dict,
             progress(f"  vet: {label} -> claude -p + stock-eval tools "
                      f"(model={vcfg.get('model') or 'default'}){suffix}")
             returncode, stdout, stderr = run_proc(
-                cmd, prompt + json.dumps(brief, indent=1),
+                cmd, full_input,
                 timeout=vcfg.get("timeout_seconds", 900), cancel=cancel)
             if returncode != 0:
                 # stderr can be empty on nonzero exit — the envelope may be on stdout
                 err = stderr.strip() or stdout.strip()[-300:] or "(no output)"
                 raise RuntimeError(f"claude -p exit {returncode}: {err[:300]}")
-            return parse_claude_output(stdout), "ok"
+            result = parse_claude_output(stdout)
+            llmlog.record(f"vet {label}", vcfg.get("model", ""), full_input,
+                          "ok", duration_s=time.monotonic() - t0)
+            return result, "ok"
         except ScanAborted:
+            llmlog.record(f"vet {label}", vcfg.get("model", ""), full_input,
+                          "aborted", duration_s=time.monotonic() - t0)
             raise
         except ClaudeQuotaError as e:
             # a hard subscription limit — a 5s retry can't help (run 11's real cause)
+            llmlog.record(f"vet {label}", vcfg.get("model", ""), full_input,
+                          "quota", error=str(e), output_tail=stdout,
+                          duration_s=time.monotonic() - t0)
             progress(f"  vet: Claude limit exhausted ({e}) — no verdicts this pass; "
                      "re-run after the limit resets")
             return None, f"failed: Claude limit exhausted ({e})"
         except Exception as e:
             last_err = e
+            llmlog.record(f"vet {label}", vcfg.get("model", ""), full_input,
+                          "error", error=str(e), output_tail=stdout,
+                          duration_s=time.monotonic() - t0)
             progress(f"  vet: attempt {attempt} failed ({e})")
             if attempt < attempts:
                 time.sleep(5)

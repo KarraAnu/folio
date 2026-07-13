@@ -150,6 +150,30 @@ CREATE TABLE IF NOT EXISTS holding_evals (
     catalysts TEXT DEFAULT '[]',
     model TEXT, prompt_ver TEXT   -- judgment provenance
 );
+CREATE TABLE IF NOT EXISTS channel_events (
+    id INTEGER PRIMARY KEY,       -- append-only: every channel firing, even refreshes
+    run_id INTEGER,               -- the sweep/judgment that logged it
+    ticker TEXT NOT NULL,
+    channel TEXT NOT NULL,
+    det_score REAL,
+    why TEXT DEFAULT '',
+    fired_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_channel_events_ticker
+    ON channel_events (ticker, channel);
+CREATE TABLE IF NOT EXISTS llm_calls (
+    id INTEGER PRIMARY KEY,       -- one row per claude -p invocation
+    run_id INTEGER,               -- NULL for insider/holdings flows without a run
+    stage TEXT NOT NULL,          -- e.g. 'extract chunk 2', 'merge', 'candidates batch 1/3'
+    model TEXT DEFAULT '',
+    prompt_sha TEXT,              -- sha256[:8] of the exact prompt sent
+    prompt_chars INTEGER,
+    duration_s REAL,
+    status TEXT NOT NULL,         -- ok | error | quota | aborted
+    error TEXT DEFAULT '',
+    output_tail TEXT DEFAULT '',  -- raw stdout tail, kept only on failure
+    called_at TEXT NOT NULL
+);
 """
 
 
@@ -250,6 +274,24 @@ def connect() -> sqlite3.Connection:
     conn.executescript(SCHEMA)
     _migrate_v1_candidates(conn)
     _migrate_add_columns(conn)
+    # ad-hoc inspection views (dropped + recreated so definitions stay current);
+    # code never reads them — sqlite3/DB browser convenience only
+    conn.executescript("""
+        DROP VIEW IF EXISTS v_judgments;
+        CREATE VIEW v_judgments AS
+        SELECT r.id AS run_id, date(r.started_at) AS run_date, r.kind,
+               c.ticker, c.channel, c.vet_score, c.vet_verdict, c.vet_p_beat,
+               c.flag_price, c.ret_2w, c.ret_1m, c.ret_3m,
+               c.vet_model, c.vet_prompt_ver
+        FROM candidates c JOIN runs r ON r.id = c.run_id
+        WHERE c.vet_verdict IS NOT NULL;
+        DROP VIEW IF EXISTS v_pool;
+        CREATE VIEW v_pool AS
+        SELECT ticker, channel, det_score, status, why,
+               round(julianday('now') - julianday(first_seen), 1) AS age_days,
+               judged_run_id
+        FROM pending_candidates;
+    """)
     return conn
 
 
@@ -585,13 +627,23 @@ def universe_tickers(conn) -> set[str]:
     return {r["ticker"] for r in conn.execute("SELECT ticker FROM universe")}
 
 
-def upsert_pending(conn, rows: list[dict]) -> int:
+def upsert_pending(conn, rows: list[dict], run_id: int | None = None) -> int:
     """Add/refresh pool rows. A (ticker, channel) already judged is NOT
     re-pended by the same signal; a still-pending row gets its score/why/
-    last_seen refreshed. Returns count of new rows."""
+    last_seen refreshed. Returns count of new rows.
+
+    Every firing also lands in append-only channel_events — the pool row keeps
+    only the latest state, the event log keeps the history ("fired 3x with
+    rising scores before judgment" is signal the backtest can use)."""
     now = datetime.now(timezone.utc).isoformat()
     new = 0
     for r in rows:
+        conn.execute(
+            """INSERT INTO channel_events (run_id, ticker, channel, det_score,
+                 why, fired_at) VALUES (?,?,?,?,?,?)""",
+            (run_id, r["ticker"].upper(), r["channel"], r.get("det_score"),
+             r.get("why", ""), now),
+        )
         args = (r["ticker"].upper(), r["channel"], r.get("det_score"),
                 r.get("why", ""), json.dumps(r.get("payload", {})))
         conn.execute(
@@ -659,6 +711,13 @@ def mark_pending_judged(conn, ids: list[int], run_id: int):
         f"UPDATE pending_candidates SET status='judged', judged_run_id=? "
         f"WHERE status='pending' AND ticker IN ({tph})", [run_id, *tickers])
     conn.commit()
+
+
+def ticker_events(conn, ticker: str) -> list[dict]:
+    """Full firing history for one ticker, oldest first."""
+    return [dict(r) for r in conn.execute(
+        """SELECT run_id, channel, det_score, why, fired_at FROM channel_events
+           WHERE ticker=? ORDER BY fired_at""", (ticker.upper(),))]
 
 
 def stale_cache_tickers(conn, limit: int, max_age_days: int = 7) -> list[str]:

@@ -122,23 +122,43 @@ def parse_claude_output(stdout: str) -> dict:
 
 
 def _run_claude(prompt: str, timeout: int = 600, model: str = "",
-                cancel: CancelToken | None = None) -> dict:
+                cancel: CancelToken | None = None, label: str = "analyze") -> dict:
+    import time
+
+    from . import llmlog
     cmd = [claude_bin(), "-p", "--output-format", "json"]
     if model:
         cmd += ["--model", model]
-    returncode, stdout, stderr = run_proc(cmd, prompt, timeout, cancel)
-    if returncode != 0:
-        raise RuntimeError(f"claude -p failed (exit {returncode}): {stderr[:500]}")
-    return parse_claude_output(stdout)
+    t0, stdout = time.monotonic(), ""
+    try:
+        returncode, stdout, stderr = run_proc(cmd, prompt, timeout, cancel)
+        if returncode != 0:
+            raise RuntimeError(f"claude -p failed (exit {returncode}): {stderr[:500]}")
+        result = parse_claude_output(stdout)
+    except ScanAborted:
+        llmlog.record(label, model, prompt, "aborted",
+                      duration_s=time.monotonic() - t0)
+        raise
+    except ClaudeQuotaError as e:
+        llmlog.record(label, model, prompt, "quota", error=str(e),
+                      output_tail=stdout, duration_s=time.monotonic() - t0)
+        raise
+    except Exception as e:
+        llmlog.record(label, model, prompt, "error", error=str(e),
+                      output_tail=stdout, duration_s=time.monotonic() - t0)
+        raise
+    llmlog.record(label, model, prompt, "ok", duration_s=time.monotonic() - t0)
+    return result
 
 
 def _call_with_retry(prompt: str, model: str = "",
-                     cancel: CancelToken | None = None, progress=print) -> dict:
+                     cancel: CancelToken | None = None, progress=print,
+                     label: str = "analyze") -> dict:
     try:
-        return _run_claude(prompt, model=model, cancel=cancel)
+        return _run_claude(prompt, model=model, cancel=cancel, label=label)
     except (ValueError, json.JSONDecodeError) as e:
         progress(f"  analyze: malformed output ({e}); retrying once")
-        return _run_claude(prompt, model=model, cancel=cancel)
+        return _run_claude(prompt, model=model, cancel=cancel, label=label)
 
 
 def _format_items(items: list[Item]) -> str:
@@ -215,7 +235,8 @@ def analyze(items: list[Item], cfg: dict, prior_themes: list[dict] | None = None
             cancel.check()
         return _call_with_retry(EXTRACT_PROMPT + spike_block + _format_items(chunk),
                                 model=cfg["analyze"].get("extract_model", ""),
-                                cancel=cancel, progress=progress)
+                                cancel=cancel, progress=progress,
+                                label=f"extract chunk {n}")
 
     all_ideas, done, quota_hit = [], 0, None
     with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -294,7 +315,7 @@ def analyze(items: list[Item], cfg: dict, prior_themes: list[dict] | None = None
             + json.dumps(slim_ideas, indent=1)
             + prior_block,
             model=cfg["analyze"].get("merge_model", ""),
-            cancel=cancel, progress=progress,
+            cancel=cancel, progress=progress, label="merge",
         )
         candidates = merged.get("candidates", [])
         for c in candidates:  # short ids back to real URLs (echoed real URLs pass through)

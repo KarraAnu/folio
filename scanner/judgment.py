@@ -32,6 +32,8 @@ def run_judgment(cfg: dict, conn, progress: Callable[[str], None] = print,
         progress(f"@stage {name}")
         db.set_run_status(conn, run_id, stage=name)
 
+    from . import llmlog
+    llmlog.set_run(run_id)
     try:
         return _run(cfg, conn, progress, run_id, stage, cancel)
     except ScanAborted:
@@ -41,6 +43,8 @@ def run_judgment(cfg: dict, conn, progress: Callable[[str], None] = print,
     except Exception:
         db.set_run_status(conn, run_id, status="failed")
         raise
+    finally:
+        llmlog.set_run(None)
 
 
 def _media_extract(cfg, conn, progress, run_id, cancel) -> int:
@@ -71,7 +75,7 @@ def _media_extract(cfg, conn, progress, run_id, cancel) -> int:
         "why": (c.get("thesis") or "")[:160],
         "payload": c,          # full media candidate — restored at selection
     } for c in cands]
-    return db.upsert_pending(conn, rows)
+    return db.upsert_pending(conn, rows, run_id)
 
 
 def _signal_hints(conn) -> list[str]:

@@ -6,7 +6,7 @@ battery's get_estimates (yfinance eps_trend gives 30/90-day revision history
 same-day; FMP adds price-target momentum), cache every snapshot (the screen
 channel reads the cache), and surface names with strong upward revisions.
 """
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from .. import db
 from ..numbers import load_stock_assist
@@ -31,7 +31,7 @@ def _metrics(est: dict) -> dict:
     }
 
 
-def sweep(conn, cfg: dict, progress=print) -> list[dict]:
+def sweep(conn, cfg: dict, progress=print, cancel=None) -> list[dict]:
     ccfg = cfg.get("channels", {}).get("revisions", {})
     sa = load_stock_assist(cfg)
     if not sa or not sa.get("get_estimates"):
@@ -61,9 +61,20 @@ def sweep(conn, cfg: dict, progress=print) -> list[dict]:
                 pass
             return t, m
 
-        with ThreadPoolExecutor(max_workers=ccfg.get("workers", 6)) as pool:
-            for t, m in pool.map(check, tickers):
+        # the rotation is the sweep's longest network stretch — save each result
+        # as it lands, honor abort between completions, cap the whole stage
+        pool = ThreadPoolExecutor(max_workers=ccfg.get("workers", 6))
+        futs = [pool.submit(check, t) for t in tickers]
+        try:
+            for fut in as_completed(futs, timeout=60 + 10 * len(tickers)):
+                if cancel:
+                    cancel.check()
+                t, m = fut.result()
                 db.save_estimate_cache(conn, t, m)
+        except TimeoutError:
+            progress("  revisions: rotation timed out — surfacing from what landed")
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
 
     # surface from the WHOLE fresh cache, not just today's slice
     cache = db.all_estimate_cache(conn, max_age_days=ccfg.get("recheck_days", 7) * 2)

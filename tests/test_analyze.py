@@ -88,7 +88,7 @@ def _cfg(**kw):
 def test_analyze_parallel_chunks_merge(monkeypatch):
     from scanner import analyze as mod
 
-    def fake_call(prompt, model="", cancel=None, progress=print):
+    def fake_call(prompt, model="", cancel=None, progress=print, label=""):
         if "MEDIA ITEMS:" in prompt:  # extraction chunk
             return {"ideas": [{"theme": "T", "thesis": "th", "novelty": 5,
                                "demand": 5, "upside": 5, "evidence_items": [0],
@@ -112,7 +112,7 @@ def test_analyze_parallel_chunks_merge(monkeypatch):
 def test_analyze_quota_returns_empty(monkeypatch):
     from scanner import analyze as mod
 
-    def fake_call(prompt, model="", cancel=None, progress=print):
+    def fake_call(prompt, model="", cancel=None, progress=print, label=""):
         raise mod.ClaudeQuotaError("session limit · resets 5:40am")
 
     lines = []
@@ -126,7 +126,7 @@ def test_analyze_abort_propagates(monkeypatch):
     from scanner import analyze as mod
     from scanner.cancel import ScanAborted
 
-    def fake_call(prompt, model="", cancel=None, progress=print):
+    def fake_call(prompt, model="", cancel=None, progress=print, label=""):
         raise ScanAborted
 
     monkeypatch.setattr(mod, "_call_with_retry", fake_call)

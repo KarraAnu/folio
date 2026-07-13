@@ -135,6 +135,7 @@ def fetch_universe(min_market_cap: float = 300e6, max_pages: int = 5) -> list[di
     if not fmp_api_key():
         return []
     out: list[dict] = []
+    seen: set[str] = set()  # screener pages overlap — dedupe so counts are honest
     with httpx.Client(timeout=30) as client:
         for page in range(max_pages):
             data = _get(client, "/stable/company-screener", quiet=True,
@@ -145,8 +146,9 @@ def fetch_universe(min_market_cap: float = 300e6, max_pages: int = 5) -> list[di
                 break
             for d in data:
                 sym = (d.get("symbol") or "").upper()
-                if not sym or "." in sym:  # skip foreign share classes
+                if not sym or "." in sym or sym in seen:  # skip foreign share classes
                     continue
+                seen.add(sym)
                 out.append({
                     "ticker": sym, "name": d.get("companyName", ""),
                     "sector": d.get("sector", ""), "industry": d.get("industry", ""),
