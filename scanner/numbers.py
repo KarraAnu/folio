@@ -30,6 +30,7 @@ def load_stock_assist(cfg: dict) -> dict | None:
             sys.path.insert(0, str(path))
         from tools.battery import analyze_stocks
         from tools.discover import expand_theme
+        from tools.estimates import get_estimates
         from tools.market import get_recent_news
         from tools.portfolio import portfolio_report, set_holdings
         # yfinance logs "$XXX: possibly delisted" for dead ETFs probed by
@@ -38,7 +39,7 @@ def load_stock_assist(cfg: dict) -> dict | None:
         logging.getLogger("yfinance").setLevel(logging.CRITICAL)
         _cache = {"analyze_stocks": analyze_stocks, "expand_theme": expand_theme,
                   "get_recent_news": get_recent_news, "set_holdings": set_holdings,
-                  "portfolio_report": portfolio_report}
+                  "portfolio_report": portfolio_report, "get_estimates": get_estimates}
         return _cache
     except Exception as e:
         print(f"  numbers: stock_assist import failed ({e}) — skipping deep scorecards")

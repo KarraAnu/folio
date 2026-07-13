@@ -3,6 +3,11 @@
 Every candidate in a report has passed through three layers, in order. Each layer
 has a different owner: media judgment belongs to the LLM, numbers belong to
 deterministic code, and the final verdict belongs to an LLM that is only allowed
+(v6 note: discovery is now channel-based — PEAD earnings surprises, analyst-revision
+momentum, factor screens, insider/congress buying, and media narrative each feed a
+pending pool via the daily deterministic sweep; the judgment pass below runs on the
+pool's best, and every verdict carries its channel so backtest cohorts grade each
+discovery source. The three-layer discipline is unchanged.)
 to cite numbers it fetched from tools.
 
 ```

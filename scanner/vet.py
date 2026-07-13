@@ -46,6 +46,17 @@ corroboration; heavy social attention, mention spikes, or a gain already logged 
 CROWDING — bear-side evidence the idea may already be priced in, to be verified against
 valuation and momentum via the tools. Signals are context, never proof.
 
+Each candidate carries "channel" — HOW it was discovered. Weigh the channel-appropriate
+risk in the bear case:
+- pead: a fresh earnings beat — verify it's real growth (not one-offs/cost cuts) and
+  that the post-earnings move hasn't already consumed the typical drift
+- revisions: rising consensus — partly priced by definition; check valuation vs the
+  upgrade cycle's likely remaining runway
+- screen: momentum entry — the classic failure is buying a top; the quality gates are
+  yours to verify with tools
+- insider: smart money bought — follow only if the numbers make the case standalone
+- media: narrative-sourced — crowding is the main risk; the signals show it
+
 Some candidates carry "prior_judgment" — YOUR OWN verdict on this ticker from an earlier
 scan, with its key numbers AS OF THAT DATE. Use it for continuity, never as data:
 - NEVER cite its numbers as current facts — the single analyze_stocks batch re-pulls
@@ -157,6 +168,8 @@ def vet_candidates(candidates: list[dict], cfg: dict, progress=print,
     brief = [
         {
             "ticker": c["ticker"],
+            # discovery source — each channel has its own failure mode (see prompt)
+            "channel": c.get("channel", "media"),
             "company": c.get("company", ""),
             "theme": c["theme"],
             "thesis": c["thesis"],

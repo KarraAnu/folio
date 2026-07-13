@@ -130,6 +130,56 @@ def fetch_stock_list() -> list[tuple[str, str]]:
             for d in data if d.get("symbol")]
 
 
+def fetch_universe(min_market_cap: float = 300e6, max_pages: int = 5) -> list[dict]:
+    """Liquid US universe via the company screener (weekly refresh)."""
+    if not fmp_api_key():
+        return []
+    out: list[dict] = []
+    with httpx.Client(timeout=30) as client:
+        for page in range(max_pages):
+            data = _get(client, "/stable/company-screener", quiet=True,
+                        marketCapMoreThan=int(min_market_cap), country="US",
+                        isActivelyTrading="true", isEtf="false", isFund="false",
+                        limit=1000, page=page)
+            if not isinstance(data, list) or not data:
+                break
+            for d in data:
+                sym = (d.get("symbol") or "").upper()
+                if not sym or "." in sym:  # skip foreign share classes
+                    continue
+                out.append({
+                    "ticker": sym, "name": d.get("companyName", ""),
+                    "sector": d.get("sector", ""), "industry": d.get("industry", ""),
+                    "market_cap": d.get("marketCap"), "price": d.get("price"),
+                    "volume": d.get("volume"), "beta": d.get("beta"),
+                    "exchange": d.get("exchangeShortName", ""),
+                })
+            if len(data) < 1000:
+                break
+    return out
+
+
+def fetch_earnings_calendar(days_back: int = 3) -> list[dict]:
+    """Recent earnings reports with actual vs estimated EPS/revenue (PEAD)."""
+    if not fmp_api_key():
+        return []
+    from datetime import date, timedelta
+    to = date.today()
+    frm = to - timedelta(days=days_back)
+    with httpx.Client(timeout=20) as client:
+        data = _get(client, "/stable/earnings-calendar", quiet=True,
+                    **{"from": frm.isoformat(), "to": to.isoformat()})
+    return data if isinstance(data, list) else []
+
+
+def fetch_price_change(client: httpx.Client, ticker: str) -> dict:
+    """Momentum snapshot {chg_3m_pct, chg_6m_pct, chg_1y_pct} for one ticker."""
+    perf = _get(client, "/stable/stock-price-change", quiet=True, symbol=ticker)
+    p = (perf[0] if isinstance(perf, list) and perf else {}) or {}
+    return {"chg_3m_pct": p.get("3M"), "chg_6m_pct": p.get("6M"),
+            "chg_1y_pct": p.get("1Y")}
+
+
 def fetch_insider_purchases(lookback_days: int = 30, max_pages: int = 10) -> list[dict]:
     """Raw open-market insider purchase filings (Form 4, P-Purchase) within the
     lookback window. Server-side filtered — purchases are ~5-10% of filings, so

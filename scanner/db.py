@@ -15,7 +15,8 @@ CREATE TABLE IF NOT EXISTS runs (
     shortlist_count INTEGER DEFAULT 0,
     status TEXT,                       -- running | complete | aborted | failed
     stage TEXT,                        -- current pipeline stage while running
-    vet_note TEXT                      -- vet status: "ok: …" | "skipped: …" | "failed: …"
+    vet_note TEXT,                     -- vet status: "ok: …" | "skipped: …" | "failed: …"
+    kind TEXT DEFAULT 'scan'           -- scan (legacy) | sweep (daily, no LLM) | judgment
 );
 CREATE TABLE IF NOT EXISTS items (
     id INTEGER PRIMARY KEY,
@@ -93,6 +94,33 @@ CREATE TABLE IF NOT EXISTS ticker_mentions (
     ticker TEXT NOT NULL,
     doc_count INTEGER NOT NULL,        -- items mentioning the ticker this run
     PRIMARY KEY (run_id, ticker)
+);
+CREATE TABLE IF NOT EXISTS universe (
+    ticker TEXT PRIMARY KEY,
+    name TEXT DEFAULT '',
+    sector TEXT DEFAULT '',
+    industry TEXT DEFAULT '',
+    market_cap REAL, price REAL, volume REAL, beta REAL,
+    exchange TEXT DEFAULT '',
+    refreshed_at TEXT                  -- weekly refresh via FMP company-screener
+);
+CREATE TABLE IF NOT EXISTS pending_candidates (
+    id INTEGER PRIMARY KEY,
+    ticker TEXT NOT NULL,
+    channel TEXT NOT NULL,             -- pead | revisions | screen | insider | media
+    det_score REAL,                    -- deterministic score (comparable WITHIN a channel)
+    why TEXT DEFAULT '',               -- one line: why it surfaced
+    payload TEXT DEFAULT '{}',         -- channel-specific detail json
+    first_seen TEXT NOT NULL,
+    last_seen TEXT NOT NULL,
+    status TEXT DEFAULT 'pending',     -- pending | judged | expired
+    judged_run_id INTEGER,
+    UNIQUE(ticker, channel)
+);
+CREATE TABLE IF NOT EXISTS estimate_cache (
+    ticker TEXT PRIMARY KEY,
+    checked_at TEXT,
+    payload TEXT DEFAULT '{}'          -- estimates/momentum snapshot from the daily rotation
 );
 CREATE TABLE IF NOT EXISTS insider_candidates (
     id INTEGER PRIMARY KEY,
@@ -208,6 +236,11 @@ def _migrate_add_columns(conn: sqlite3.Connection):
     if hcols and "model" not in hcols:
         conn.execute("ALTER TABLE holding_evals ADD COLUMN model TEXT")
         conn.execute("ALTER TABLE holding_evals ADD COLUMN prompt_ver TEXT")
+    # v6: channel-based discovery
+    if "channel" not in cols:
+        conn.execute("ALTER TABLE candidates ADD COLUMN channel TEXT DEFAULT 'media'")
+    if "kind" not in rcols:
+        conn.execute("ALTER TABLE runs ADD COLUMN kind TEXT DEFAULT 'scan'")
     conn.commit()
 
 
@@ -220,10 +253,10 @@ def connect() -> sqlite3.Connection:
     return conn
 
 
-def start_run(conn) -> int:
+def start_run(conn, kind: str = "scan") -> int:
     cur = conn.execute(
-        "INSERT INTO runs (started_at, status) VALUES (?, 'running')",
-        (datetime.now(timezone.utc).isoformat(),),
+        "INSERT INTO runs (started_at, status, kind) VALUES (?, 'running', ?)",
+        (datetime.now(timezone.utc).isoformat(), kind),
     )
     conn.commit()
     return cur.lastrowid
@@ -294,8 +327,8 @@ def save_results(conn, run_id: int, candidates: list[dict]):
                (run_id, theme_id, ticker, company, role, composite, evidence_urls,
                 enrichment, flags, flag_price, flag_date,
                 vet_verdict, vet_score, vet_note, vet_bull, vet_bear, vet_numbers,
-                vet_model, vet_prompt_ver, vet_p_beat)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                vet_model, vet_prompt_ver, vet_p_beat, channel)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (run_id, theme_ids[name], c["ticker"], c.get("company", ""),
              c.get("role", ""), c.get("composite"),
              json.dumps(c.get("evidence_urls", [])),
@@ -305,7 +338,8 @@ def save_results(conn, run_id: int, candidates: list[dict]):
              c.get("vet_verdict"), c.get("vet_score"), c.get("vet_note"),
              c.get("vet_bull"), c.get("vet_bear"),
              json.dumps(c.get("vet_numbers", [])),
-             c.get("vet_model"), c.get("vet_prompt_ver"), c.get("vet_p_beat")),
+             c.get("vet_model"), c.get("vet_prompt_ver"), c.get("vet_p_beat"),
+             c.get("channel", "media")),
         )
     conn.commit()
 
@@ -489,7 +523,7 @@ def leaderboard(conn) -> list[dict]:
     we first discovered it" — and fill in as backtest horizons mature."""
     rows = conn.execute(
         """SELECT c.ticker, c.run_id, c.vet_score, c.vet_verdict, c.composite,
-                  c.flag_date, c.ret_2w, c.ret_1m, c.ret_3m,
+                  c.flag_date, c.ret_2w, c.ret_1m, c.ret_3m, c.channel,
                   t.name AS theme, r.started_at
            FROM candidates c JOIN themes t ON t.id = c.theme_id
            JOIN runs r ON r.id = c.run_id ORDER BY c.run_id""").fetchall()
@@ -512,6 +546,7 @@ def leaderboard(conn) -> list[dict]:
         d["latest_composite"] = r["composite"]
         d["latest_theme"] = r["theme"]
         d["latest_date"] = (r["started_at"] or "")[:10]
+        d["latest_channel"] = r["channel"] or "media"
     out = []
     for d in by.values():
         d["times_seen"] = len(d.pop("run_ids"))
@@ -519,6 +554,163 @@ def leaderboard(conn) -> list[dict]:
     out.sort(key=lambda d: (d["latest_score"] is None,
                             -(d["latest_score"] or 0), -d["times_seen"]))
     return out
+
+
+# --- channel discovery (v6) ---
+
+def replace_universe(conn, rows: list[dict]):
+    """Replace the liquid-universe cache (weekly screener snapshot)."""
+    now = datetime.now(timezone.utc).isoformat()
+    conn.execute("DELETE FROM universe")
+    conn.executemany(
+        """INSERT OR REPLACE INTO universe
+           (ticker, name, sector, industry, market_cap, price, volume, beta,
+            exchange, refreshed_at) VALUES (?,?,?,?,?,?,?,?,?,?)""",
+        [(r["ticker"], r.get("name", ""), r.get("sector", ""), r.get("industry", ""),
+          r.get("market_cap"), r.get("price"), r.get("volume"), r.get("beta"),
+          r.get("exchange", ""), now) for r in rows],
+    )
+    conn.commit()
+
+
+def universe_age_days(conn) -> float | None:
+    row = conn.execute("SELECT MAX(refreshed_at) AS ts FROM universe").fetchone()
+    if not row["ts"]:
+        return None
+    return (datetime.now(timezone.utc)
+            - datetime.fromisoformat(row["ts"])).total_seconds() / 86400
+
+
+def universe_tickers(conn) -> set[str]:
+    return {r["ticker"] for r in conn.execute("SELECT ticker FROM universe")}
+
+
+def upsert_pending(conn, rows: list[dict]) -> int:
+    """Add/refresh pool rows. A (ticker, channel) already judged is NOT
+    re-pended by the same signal; a still-pending row gets its score/why/
+    last_seen refreshed. Returns count of new rows."""
+    now = datetime.now(timezone.utc).isoformat()
+    new = 0
+    for r in rows:
+        args = (r["ticker"].upper(), r["channel"], r.get("det_score"),
+                r.get("why", ""), json.dumps(r.get("payload", {})))
+        conn.execute(
+            """INSERT INTO pending_candidates
+               (ticker, channel, det_score, why, payload, first_seen, last_seen)
+               VALUES (?,?,?,?,?,?,?)
+               ON CONFLICT(ticker, channel) DO UPDATE SET
+                 det_score=excluded.det_score, why=excluded.why,
+                 payload=excluded.payload, last_seen=excluded.last_seen
+               WHERE pending_candidates.status = 'pending'""",
+            (*args, now, now),
+        )
+        # a judged/expired row blocks the UNIQUE slot — a fresh firing of the
+        # same channel weeks later is a NEW event and re-enters the pool
+        conn.execute(
+            """UPDATE pending_candidates SET status='pending', det_score=?,
+                 why=?, payload=?, first_seen=?, last_seen=?, judged_run_id=NULL
+               WHERE ticker=? AND channel=? AND status IN ('judged', 'expired')
+                 AND last_seen < datetime('now', '-21 days')""",
+            (r.get("det_score"), r.get("why", ""),
+             json.dumps(r.get("payload", {})), now, now,
+             r["ticker"].upper(), r["channel"]),
+        )
+        row = conn.execute(
+            "SELECT first_seen FROM pending_candidates WHERE ticker=? AND channel=?",
+            (r["ticker"].upper(), r["channel"])).fetchone()
+        if row and row["first_seen"] == now:
+            new += 1
+    conn.commit()
+    return new
+
+
+def expire_pending(conn, ttl_days: int = 14) -> int:
+    """A signal that sat unjudged past its shelf life stops competing."""
+    cur = conn.execute(
+        "UPDATE pending_candidates SET status='expired' WHERE status='pending' "
+        "AND last_seen < datetime('now', ?)", (f"-{ttl_days} days",))
+    conn.commit()
+    return cur.rowcount
+
+
+def get_pending(conn) -> list[dict]:
+    rows = conn.execute(
+        """SELECT * FROM pending_candidates WHERE status='pending'
+           ORDER BY det_score DESC""").fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        d["payload"] = json.loads(d["payload"] or "{}")
+        out.append(d)
+    return out
+
+
+def mark_pending_judged(conn, ids: list[int], run_id: int):
+    ph = ",".join("?" * len(ids))
+    conn.execute(
+        f"UPDATE pending_candidates SET status='judged', judged_run_id=? "
+        f"WHERE id IN ({ph})", [run_id, *ids])
+    conn.commit()
+
+
+def stale_cache_tickers(conn, limit: int, max_age_days: int = 7) -> list[str]:
+    """Universe tickers most overdue for a rotation check (never-checked first)."""
+    rows = conn.execute(
+        """SELECT u.ticker FROM universe u
+           LEFT JOIN estimate_cache e ON e.ticker = u.ticker
+           WHERE e.checked_at IS NULL OR e.checked_at < datetime('now', ?)
+           ORDER BY e.checked_at IS NOT NULL, e.checked_at, u.market_cap DESC
+           LIMIT ?""", (f"-{max_age_days} days", limit)).fetchall()
+    return [r["ticker"] for r in rows]
+
+
+def save_estimate_cache(conn, ticker: str, payload: dict):
+    conn.execute(
+        "INSERT OR REPLACE INTO estimate_cache (ticker, checked_at, payload) "
+        "VALUES (?,?,?)",
+        (ticker.upper(), datetime.now(timezone.utc).isoformat(), json.dumps(payload)))
+    conn.commit()
+
+
+def all_estimate_cache(conn, max_age_days: int = 14) -> dict[str, dict]:
+    rows = conn.execute(
+        "SELECT ticker, payload FROM estimate_cache WHERE checked_at >= "
+        "datetime('now', ?)", (f"-{max_age_days} days",)).fetchall()
+    return {r["ticker"]: json.loads(r["payload"] or "{}") for r in rows}
+
+
+def items_since(conn, after_run: int | None) -> list[Item]:
+    """Items first seen after a given run — the judgment pass extracts media
+    themes from what accumulated since the last judgment."""
+    q = "SELECT * FROM items"
+    args: list = []
+    if after_run is not None:
+        q += " WHERE first_seen_run > ?"
+        args.append(after_run)
+    q += " ORDER BY id"
+    return [Item(r["source"], r["external_id"], r["title"], r["body"], r["url"],
+                 r["engagement"], r["published_at"])
+            for r in conn.execute(q, args)]
+
+
+def last_run_of_kind(conn, kind: str) -> int | None:
+    row = conn.execute(
+        "SELECT MAX(id) AS id FROM runs WHERE kind=? AND finished_at IS NOT NULL",
+        (kind,)).fetchone()
+    return row["id"]
+
+
+def channel_performance(conn) -> list[dict]:
+    """Per-channel return cohorts — the scoreboard that decides which
+    discovery sources earn their slots."""
+    rows = conn.execute(
+        """SELECT channel, COUNT(*) AS picks,
+                  AVG(ret_2w) AS avg_2w, AVG(ret_1m) AS avg_1m, AVG(ret_3m) AS avg_3m,
+                  SUM(CASE WHEN ret_1m > 0 THEN 1 ELSE 0 END) AS wins_1m,
+                  SUM(CASE WHEN ret_1m IS NOT NULL THEN 1 ELSE 0 END) AS n_1m
+           FROM candidates WHERE channel IS NOT NULL
+           GROUP BY channel ORDER BY avg_1m DESC""").fetchall()
+    return [dict(r) for r in rows]
 
 
 # --- insider channel (v4) ---

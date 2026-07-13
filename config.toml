@@ -74,6 +74,39 @@ enabled = true
 [watchlist]
 window_days = 14   # "supported" in 2+ runs within this window -> conviction pick
 
+[universe]
+min_market_cap = 300_000_000   # liquid-US screener floor (weekly refresh)
+
+[channels]
+# v6 discovery channels: `scanner sweep` (deterministic, daily-schedulable)
+# fills the pending pool; `scanner judge` spends quota on the best of it
+pending_ttl_days = 14
+
+[channels.floor_slots]
+# guaranteed judge slots per channel until backtest cohorts justify reweighting
+pead = 3
+revisions = 3
+screen = 2
+insider = 3
+media = 4
+
+[channels.pead]
+min_eps_surprise_pct = 8   # EPS beat floor; revenue must not miss
+days_back = 3
+keep_top = 15
+
+[channels.revisions]
+daily_tickers = 100        # rotation slice/day (~full universe every 1-2 weeks)
+recheck_days = 7
+min_rev_90d_pct = 5
+keep_top = 15
+
+[channels.screen]
+min_chg_6m_pct = 25
+max_fwd_peg = 2.5
+min_coverage = 50          # cache breadth needed before the screen means anything
+keep_top = 10
+
 [insider]
 # insider/congress purchase discovery — Insider tab or `scanner insider`
 lookback_days = 30    # Form 4 purchase window (server-side filtered, ~8 pages)

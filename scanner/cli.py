@@ -20,12 +20,42 @@ def _echo_progress(line: str):
 
 
 @main.command()
-@click.option("--dry-run", is_flag=True, help="Ingest + prefilter only; show what would go to Claude.")
+@click.option("--dry-run", is_flag=True, help="Sweep only; preview the pending pool.")
 def scan(dry_run: bool):
-    """Run the full pipeline: ingest -> prefilter -> analyze -> enrich -> report."""
+    """Full pass: sweep every channel, then judge the pending pool."""
     from .pipeline import run_scan
 
     run_scan(load_config(), db.connect(), progress=_echo_progress, dry_run=dry_run)
+
+
+@main.command()
+def sweep():
+    """Daily discovery sweep: all channels -> pending pool (no Claude quota)."""
+    from .sweep import run_sweep
+
+    run_sweep(load_config(), db.connect(), progress=_echo_progress)
+
+
+@main.command()
+def judge():
+    """Judge the pending pool: media extraction + selection + battery + bull/bear/judge."""
+    from .judgment import run_judgment
+
+    run_judgment(load_config(), db.connect(), progress=_echo_progress)
+
+
+@main.command()
+def pending():
+    """List the pending candidate pool."""
+    conn = db.connect()
+    rows = db.get_pending(conn)
+    if not rows:
+        print("pool is empty — run `scanner sweep`")
+        return
+    for p in rows:
+        print(f"[{p['channel']:<9}] {p['ticker']:<6} {p['det_score'] or '?':<5} "
+              f"{(p['first_seen'] or '')[:10]}  {p['why'][:90]}")
+    print(f"\n{len(rows)} pending")
 
 
 @main.command()
@@ -175,6 +205,14 @@ def performance():
     ).fetchall()
     for r in vrows:
         print(f"1m return, vetted {r['vet_verdict']}: {r['avg_1m']:+.1f}% (n={r['n']})")
+
+    # the v6 question: which DISCOVERY CHANNEL earns its judge slots?
+    ch = [r for r in db.channel_performance(conn) if r["n_1m"]]
+    if ch:
+        print("\n--- per-channel cohorts (1m vs first flag) ---")
+        for r in ch:
+            hit = 100 * r["wins_1m"] / r["n_1m"]
+            print(f"  {r['channel']:<9} avg {r['avg_1m']:+.1f}%  hit {hit:.0f}%  (n={r['n_1m']})")
 
 
 @main.command(name="holdings-seed")

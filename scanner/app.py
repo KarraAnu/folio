@@ -159,6 +159,62 @@ class Api:
             if self._window:
                 self._window.evaluate_js(f"insiderDone({json.dumps(ok)})")
 
+    # --- v6 sweep / judgment ---
+    def get_pending(self):
+        conn = db.connect()
+        try:
+            return {"pending": db.get_pending(conn)}
+        finally:
+            conn.close()
+
+    def run_sweep(self):
+        return self._start(self._sweep_worker)
+
+    def run_judgment(self):
+        return self._start(self._judge_worker)
+
+    def _start(self, worker):
+        if self._running:
+            return {"started": False, "reason": "busy"}
+        self._running = True
+        self._cancel = CancelToken()
+        threading.Thread(target=worker, daemon=True).start()
+        return {"started": True}
+
+    def _sweep_worker(self):
+        from .sweep import run_sweep
+        ok = True
+        conn = db.connect()
+        try:
+            ok = run_sweep(load_config(), conn, progress=self._push,
+                           cancel=self._cancel) is not None
+        except Exception as e:  # noqa: BLE001
+            self._push(f"sweep error: {e}")
+            ok = False
+        finally:
+            conn.close()
+            self._running = False
+            self._cancel = None
+            if self._window:
+                self._window.evaluate_js(f"sweepDone({json.dumps(ok)})")
+
+    def _judge_worker(self):
+        from .judgment import run_judgment
+        ok = True
+        conn = db.connect()
+        try:
+            ok = run_judgment(load_config(), conn, progress=self._push,
+                              cancel=self._cancel) is not None
+        except Exception as e:  # noqa: BLE001
+            self._push(f"judgment error: {e}")
+            ok = False
+        finally:
+            conn.close()
+            self._running = False
+            self._cancel = None
+            if self._window:
+                self._window.evaluate_js(f"judgeDone({json.dumps(ok)})")
+
     # --- actions ---
     def run_scan(self):
         if self._running:

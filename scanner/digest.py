@@ -49,7 +49,8 @@ def render_scan_digest(conn, run_id: int, cfg: dict) -> tuple[str, str]:
 
     rows = "".join(
         f"<tr><td style='{_TD}'>{i}</td>"
-        f"<td style='{_TD}'><b>{_e(c['ticker'])}</b></td>"
+        f"<td style='{_TD}'><b>{_e(c['ticker'])}</b> "
+        f"<span style='color:#999;font-size:11px'>{_e(c.get('channel') or 'media')}</span></td>"
         f"<td style='{_TD}'>{c['vet_score'] if c.get('vet_score') is not None else '—'}</td>"
         f"<td style='{_TD}'>{_BADGE.get(c.get('vet_verdict'), '—')} {_e(c.get('vet_verdict') or '')}</td>"
         f"<td style='{_TD};color:#555'>{_e((c.get('theme') or '')[:70])}</td></tr>"

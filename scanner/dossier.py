@@ -14,7 +14,7 @@ def build_dossier(conn, ticker: str) -> dict:
     for r in conn.execute(
         """SELECT c.run_id, r.started_at, c.company, c.composite, c.vet_score,
                   c.vet_verdict, c.vet_note, c.vet_bull, c.vet_bear, c.vet_p_beat,
-                  c.vet_model, c.vet_prompt_ver, c.flag_price,
+                  c.vet_model, c.vet_prompt_ver, c.flag_price, c.channel,
                   c.ret_2w, c.ret_1m, c.ret_3m, t.name AS theme
            FROM candidates c JOIN themes t ON t.id = c.theme_id
            JOIN runs r ON r.id = c.run_id
@@ -22,6 +22,7 @@ def build_dossier(conn, ticker: str) -> dict:
         appearances.append({
             "run_id": r["run_id"],
             "date": (r["started_at"] or "")[:10],
+            "channel": r["channel"] or "media",
             "theme": r["theme"],
             "composite": r["composite"],
             "vet_score": r["vet_score"],

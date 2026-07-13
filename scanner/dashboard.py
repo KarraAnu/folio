@@ -25,6 +25,11 @@ TEMPLATE = """<!DOCTYPE html>
             --dim:#6b7280; --line:#e2e6ec; --line2:#d4dae2; --accent:#2563eb;
             --oninvert:#ffffff; --green:#15803d; --amber:#b45309; --red:#dc2626;
             --zebra:rgba(0,0,0,.02); --hover:#eef4ff; }
+    .ch-pead { background:#E1F5EE; color:#085041; }
+    .ch-revisions { background:#EEEDFE; color:#3C3489; }
+    .ch-screen { background:#E6F1FB; color:#0C447C; }
+    .ch-insider { background:#FAECE7; color:#712B13; }
+    .ch-media { background:#FBEAF0; color:#72243E; }
   }
   body { background:var(--bg); color:var(--text); font:14px/1.5 -apple-system,
          "Segoe UI", sans-serif; margin:0; padding:0 32px 32px; }
@@ -100,6 +105,13 @@ TEMPLATE = """<!DOCTYPE html>
   #dossier-box h3 { margin:16px 0 6px; font-size:13px; color:var(--dim);
                     text-transform:uppercase; letter-spacing:.06em; }
   .dj { border-left:3px solid var(--line2); padding:4px 10px; margin:6px 0; }
+  .ch { display:inline-block; font-size:11px; padding:1px 8px; border-radius:10px;
+        white-space:nowrap; }
+  .ch-pead { background:#085041; color:#9FE1CB; }
+  .ch-revisions { background:#3C3489; color:#CECBF6; }
+  .ch-screen { background:#0C447C; color:#B5D4F4; }
+  .ch-insider { background:#712B13; color:#F5C4B3; }
+  .ch-media { background:#72243E; color:#F4C0D1; }
   .dj.supported { border-color:var(--green); }
   .dj.mixed { border-color:var(--amber); }
   .dj.contradicted { border-color:var(--red); }
@@ -109,7 +121,8 @@ TEMPLATE = """<!DOCTYPE html>
 <header>
   <div class="barrow">
     <h1>Media Stock Scanner</h1>
-    <button id="runbtn" onclick="runScan()">Run scan</button>
+    <button id="judgebtn" onclick="judgePending()">Judge pending</button>
+    <button id="sweepbtn" class="ghost" onclick="sweepNow()">Sweep now</button>
     <button id="abortbtn" class="danger" style="display:none" onclick="abortRun()">Abort</button>
     <button class="ghost" onclick="refresh()">Refresh</button>
     <span class="sub" id="runinfo"></span>
@@ -119,14 +132,31 @@ TEMPLATE = """<!DOCTYPE html>
     <div id="log"></div>
   </details>
   <div class="tabs">
-    <div class="tab active" data-tab="candidates">Candidates</div>
+    <div class="tab active" data-tab="pending">Pending</div>
+    <div class="tab" data-tab="candidates">Judged</div>
     <div class="tab" data-tab="leaderboard">Leaderboard</div>
     <div class="tab" data-tab="insider">Insider</div>
     <div class="tab" data-tab="holdings">Holdings</div>
   </div>
 </header>
 
-<div id="tab-candidates">
+<div id="tab-pending">
+  <p class="sub" style="margin:14px 0 10px">What the channels surfaced, waiting for judgment.
+    Sweeps are deterministic and free; <b>Judge pending</b> spends Claude quota on the best of
+    the pool (channel floor slots + per-channel rank).</p>
+  <table id="pend">
+    <thead><tr>
+      <th>Ticker</th>
+      <th title="Which discovery channel surfaced it">Channel</th>
+      <th>Why it surfaced</th>
+      <th title="Deterministic score — comparable within a channel only">Score</th>
+      <th title="Days since first surfaced">Age</th>
+    </tr></thead>
+    <tbody></tbody>
+  </table>
+</div>
+
+<div id="tab-candidates" style="display:none">
   <div id="watchlist" style="display:none;margin:14px 0 0"></div>
   <div style="margin:16px 0 10px">
     <input id="q" placeholder="filter ticker / theme / thesis..." size="34">
@@ -136,6 +166,7 @@ TEMPLATE = """<!DOCTYPE html>
   <table id="cands">
     <thead><tr>
       <th data-k="ticker" title="Click to open the Yahoo Finance chart">Ticker</th>
+      <th data-k="channel" title="Discovery channel">Channel</th>
       <th data-k="company">Company</th>
       <th data-k="theme">Theme</th>
       <th data-k="rank" title="Judge's final risk-adjusted conviction, 0-10 — after vetting the numbers. This is the ranking.">Judge&nbsp;score</th>
@@ -160,9 +191,11 @@ TEMPLATE = """<!DOCTYPE html>
     latest conviction. Scores from runs older than a week are dimmed (judged under older
     data — re-appears refresh them). Returns are measured from FIRST discovery and fill in
     as the 2w/1m/3m horizons mature.</p>
+  <div id="chperf" style="display:none;margin:0 0 12px"></div>
   <table id="lb">
     <thead><tr>
       <th data-lk="ticker">Ticker</th>
+      <th data-lk="latest_channel" title="Channel of the latest appearance">Channel</th>
       <th data-lk="latest" title="Judge's latest conviction (date judged)">Latest&nbsp;judge</th>
       <th data-lk="verdict">Verdict</th>
       <th data-lk="best" title="Best judge score ever">Best</th>
@@ -249,6 +282,10 @@ function tickerLink(t) {
   const u = yahoo(t);
   return `<a class="tick" href="${u}" target="_blank" onclick="return openUrl('${u}')">${esc(t)}</a>`;
 }
+function chBadge(ch) {
+  ch = ch || "media";
+  return `<span class="ch ch-${esc(ch)}">${esc(ch)}</span>`;
+}
 // ticker + dossier affordance — the entity-centric history view (app only)
 function tickerCell(t) {
   return tickerLink(t) + (window.pywebview
@@ -268,7 +305,7 @@ async function openDossier(t) {
   const fmtP = v => v == null ? "" : ` · P(beat SPY 3m) ${Math.round(v * 100)}%`;
   const apps = (d.appearances || []).map(a => `
     <div class="dj ${a.vet_verdict || ""}">
-      <b>run ${a.run_id}</b> <span class="sub">${esc(a.date)}</span> —
+      <b>run ${a.run_id}</b> <span class="sub">${esc(a.date)}</span> ${chBadge(a.channel)} —
       ${a.vet_verdict ? `${VERDICT_BADGE[a.vet_verdict]} ${esc(a.vet_verdict)}
         <b>${a.vet_score ?? "?"}</b>${fmtP(a.vet_p_beat)}` : `<span class="sub">not judged</span>`}
       · <span class="sub">media ${a.composite ?? "?"}</span>
@@ -322,11 +359,16 @@ function render(data) {
       ? prev : withCands[withCands.length - 1].id;
   }
   renderCands();
+  renderPending();
   renderWatchlist();
   renderLeaderboard();
+  renderChannelPerf();
   renderRuns();
+  const nPend = (DATA.pending || []).length;
+  document.getElementById("judgebtn").textContent =
+    nPend ? `Judge pending (${nPend})` : "Judge pending";
   document.getElementById("runinfo").textContent =
-    `${DATA.runs.length} runs · ${DATA.candidates.length} candidate rows · generated ${DATA.generated}`;
+    `${nPend} pending · ${DATA.candidates.length} judged rows · ${DATA.runs.length} runs · ${DATA.generated}`;
 }
 
 function renderCands() {
@@ -347,8 +389,8 @@ function renderCands() {
     return (x > y ? 1 : x < y ? -1 : 0) * sortDir; });
   if (!rows.length) {
     document.querySelector("#cands tbody").innerHTML =
-      `<tr><td colspan="10" class="empty">${q ? "nothing matches the filter" :
-        "no candidates yet — hit Run scan"}</td></tr>`;
+      `<tr><td colspan="11" class="empty">${q ? "nothing matches the filter" :
+        "nothing judged yet — sweep, then judge"}</td></tr>`;
     return;
   }
   document.querySelector("#cands tbody").innerHTML = rows.map(c => `
@@ -356,6 +398,7 @@ function renderCands() {
       <td>${tickerCell(c.ticker)}${(DATA.watchlist || []).some(w => w.ticker === c.ticker) ? " ⭐" : ""}
         ${c.theme_status === "escalating" ? ' <span class="flag">escalating</span>'
           : c.is_new ? ' <span class="new">new</span>' : ''}</td>
+      <td>${chBadge(c.channel)}</td>
       <td>${esc(c.company)}<br><span class="thesis">${esc(c.meta)}</span></td>
       <td>${esc(c.theme)}</td>
       <td class="score">${c.vet_score != null ? c.vet_score : "—"}${
@@ -408,6 +451,7 @@ function renderLeaderboard() {
     const stale = (d.latest_date || "") < weekAgo;
     return `<tr>
       <td>${tickerCell(d.ticker)}${(DATA.watchlist || []).some(w => w.ticker === d.ticker) ? " ⭐" : ""}</td>
+      <td>${chBadge(d.latest_channel)}</td>
       <td class="score" ${stale ? 'style="opacity:.45" title="judged over a week ago"' : ""}>
         ${d.latest_score ?? "—"} <span class="sub">${esc(d.latest_date || "")}</span></td>
       <td>${d.latest_verdict ? (VERDICT_BADGE[d.latest_verdict] + " " + d.latest_verdict) : "—"}</td>
@@ -417,7 +461,7 @@ function renderLeaderboard() {
       <td>${fmtRet(d.ret_2w)}</td><td>${fmtRet(d.ret_1m)}</td><td>${fmtRet(d.ret_3m)}</td>
       <td class="thesis">${esc(d.latest_theme || "")}</td>
     </tr>`;
-  }).join("") : '<tr><td colspan="10" class="empty">nothing discovered yet — run a scan</td></tr>';
+  }).join("") : '<tr><td colspan="11" class="empty">nothing discovered yet — run a sweep</td></tr>';
 }
 document.querySelectorAll("#lb th[data-lk]").forEach(th =>
   th.addEventListener("click", () => {
@@ -425,6 +469,40 @@ document.querySelectorAll("#lb th[data-lk]").forEach(th =>
     lbDir = (lbKey === k) ? -lbDir : (k === "ticker" ? 1 : -1);
     lbKey = k; renderLeaderboard();
   }));
+
+function renderPending() {
+  const rows = DATA.pending || [];
+  document.querySelector("#pend tbody").innerHTML = rows.length ? rows.map(p => {
+    const age = Math.max(0, Math.round((Date.now() - Date.parse(p.first_seen)) / 864e5));
+    return `<tr>
+      <td>${tickerCell(p.ticker)}</td>
+      <td>${chBadge(p.channel)}</td>
+      <td class="thesis">${esc(p.why || "")}</td>
+      <td class="score">${p.det_score ?? "—"}</td>
+      <td class="sub">${age === 0 ? "today" : age + "d"}</td>
+    </tr>`;
+  }).join("")
+    : '<tr><td colspan="5" class="empty">pool is empty — hit Sweep now</td></tr>';
+}
+
+function renderChannelPerf() {
+  const el = document.getElementById("chperf");
+  const rows = (DATA.channel_perf || []).filter(r => r.picks);
+  if (!rows.length) { el.style.display = "none"; return; }
+  el.style.display = "grid";
+  el.style.gridTemplateColumns = "repeat(auto-fit, minmax(130px, 1fr))";
+  el.style.gap = "10px";
+  el.innerHTML = rows.map(r => {
+    const mature = r.n_1m > 0;
+    const avg = mature ? `${r.avg_1m > 0 ? "+" : ""}${r.avg_1m.toFixed(1)}%` : "—";
+    const cls = !mature ? "" : r.avg_1m >= 0 ? "new" : "flag";
+    const hit = mature ? `${Math.round(100 * r.wins_1m / r.n_1m)}% hit · n=${r.n_1m}` : "maturing";
+    return `<div style="background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:8px 12px">
+      <div>${chBadge(r.channel)} <span class="sub">1m avg</span></div>
+      <div class="score ${cls}" style="font-size:18px">${avg}</div>
+      <div class="sub">${hit}</div></div>`;
+  }).join("");
+}
 
 function renderWatchlist() {
   const el = document.getElementById("watchlist"), wl = DATA.watchlist || [];
@@ -455,7 +533,8 @@ document.querySelectorAll("#cands th[data-k]").forEach(th =>
   }));
 
 // ---- app controls (only functional in the pywebview window) ----
-const runbtn = document.getElementById("runbtn"), logEl = document.getElementById("log");
+const judgebtn = document.getElementById("judgebtn"), logEl = document.getElementById("log");
+const sweepbtn = document.getElementById("sweepbtn");
 const abortbtn = document.getElementById("abortbtn"), logwrap = document.getElementById("logwrap");
 function appendLog(line) {              // called from Python during a scan
   logwrap.style.display = "block";
@@ -466,6 +545,8 @@ function appendLog(line) {              // called from Python during a scan
 
 // ---- stage progress strip ----
 const SCAN_STAGES = ["sources","signals","shortlist","content","extract","merge","numbers","vet","report"];
+const SWEEP_STAGES = ["universe","media","pead","insider","revisions","screen","pool"];
+const JUDGE_STAGES = ["media","select","numbers","vet","report"];
 const HOLD_STAGES = ["news","vet"];
 const INS_STAGES = ["fetch","rank","vet"];
 let stageT0 = null, stageTimer = null, stageList = null;
@@ -473,6 +554,8 @@ function setStage(s) {                  // called from Python: "extract 2/3", "v
   const base = s.split(" ")[0];
   // the active run kind pins its strip ("vet" appears in several lists)
   const list = (stageList && stageList.includes(base)) ? stageList
+    : SWEEP_STAGES.includes(base) ? SWEEP_STAGES
+    : JUDGE_STAGES.includes(base) ? JUDGE_STAGES
     : SCAN_STAGES.includes(base) ? SCAN_STAGES
     : INS_STAGES.includes(base) ? INS_STAGES : HOLD_STAGES;
   const idx = list.indexOf(base);
@@ -507,19 +590,36 @@ async function abortRun() {
   try { await pywebview.api.abort(); } catch (e) { appendLog("abort error: " + e); }
 }
 
-function setRunning(b) { runbtn.disabled = b; runbtn.textContent = b ? "Scanning…" : "Run scan"; }
-async function runScan() {
-  if (!window.pywebview) { alert("Run scan works in the desktop app (uv run scanner app)."); return; }
+function setRunning(b) {
+  judgebtn.disabled = b; sweepbtn.disabled = b;
+  if (b) { judgebtn.textContent = "Working…"; sweepbtn.textContent = "Working…"; }
+  else { sweepbtn.textContent = "Sweep now"; }
+}
+async function sweepNow() {
+  if (!window.pywebview) { alert("Sweeps run in the desktop app (uv run scanner app)."); return; }
   setRunning(true); logEl.textContent = ""; logwrap.style.display = "block";
-  startProgress(SCAN_STAGES); setStage("sources");
-  try { await pywebview.api.run_scan(); }
+  startProgress(SWEEP_STAGES); setStage("universe");
+  try { await pywebview.api.run_sweep(); }
   catch (e) { appendLog("error: " + e); setRunning(false); stopProgress(); }
 }
-function scanDone(ok) {                 // called from Python when the thread finishes
+function sweepDone(ok) {
   setRunning(false); stopProgress();
-  appendLog(ok ? "— scan complete —" : "— scan stopped (see log) —");
+  appendLog(ok ? "— sweep complete —" : "— sweep stopped (see log) —");
   refresh();
 }
+async function judgePending() {
+  if (!window.pywebview) { alert("Judging runs in the desktop app (uv run scanner app)."); return; }
+  setRunning(true); logEl.textContent = ""; logwrap.style.display = "block";
+  startProgress(JUDGE_STAGES); setStage("media");
+  try { await pywebview.api.run_judgment(); }
+  catch (e) { appendLog("error: " + e); setRunning(false); stopProgress(); }
+}
+function judgeDone(ok) {
+  setRunning(false); stopProgress();
+  appendLog(ok ? "— judgment complete —" : "— judgment stopped (see log) —");
+  refresh(); renderTab("candidates");
+}
+function scanDone(ok) { judgeDone(ok); }  // legacy hook
 async function refresh() {
   if (window.pywebview) render(await pywebview.api.get_data());
   else if (BAKED) render(BAKED);
@@ -529,7 +629,7 @@ async function refresh() {
 function renderTab(name) {
   document.querySelectorAll(".tab").forEach(t =>
     t.classList.toggle("active", t.dataset.tab === name));
-  for (const pane of ["candidates", "leaderboard", "insider", "holdings"])
+  for (const pane of ["pending", "candidates", "leaderboard", "insider", "holdings"])
     document.getElementById("tab-" + pane).style.display = name === pane ? "" : "none";
   if (name === "holdings") loadHoldings();
   if (name === "insider") loadInsider();
@@ -666,7 +766,8 @@ function holdingsDone(ok) {
 }
 
 function boot() {
-  if (BAKED) { runbtn.style.display = "none"; render(BAKED); return; }  // static export
+  if (BAKED) { judgebtn.style.display = "none"; sweepbtn.style.display = "none";
+               render(BAKED); return; }  // static export
   if (window.pywebview && window.pywebview.api) refresh();
   else window.addEventListener("pywebviewready", refresh);
 }
@@ -690,6 +791,7 @@ def build_data(conn) -> dict:
             "id": r["id"],
             "date": (r["started_at"] or "")[:16].replace("T", " "),
             "status": r["status"],
+            "kind": r["kind"] or "scan",
             "vet_note": r["vet_note"],
             "items": r["item_count"],
             "new_items": r["new_item_count"],
@@ -726,6 +828,7 @@ def build_data(conn) -> dict:
             "battery_notes": e.get("battery_notes", []),
             "signals": e.get("signals", []),
             "prior_judgment": e.get("prior_judgment"),
+            "channel": d.get("channel") or "media",
             "vet_verdict": d.get("vet_verdict"),
             "vet_score": d.get("vet_score"),
             "vet_note": d.get("vet_note"),
@@ -742,6 +845,10 @@ def build_data(conn) -> dict:
 
     from . import db as _db
     lb = _db.leaderboard(conn)
+    pending = [{k: p[k] for k in ("ticker", "channel", "det_score", "why",
+                                  "first_seen", "last_seen")}
+               for p in _db.get_pending(conn)]
+    channel_perf = _db.channel_performance(conn)
     try:
         from .config import load_config
         window = load_config().get("watchlist", {}).get("window_days", 14)
@@ -757,6 +864,8 @@ def build_data(conn) -> dict:
         "runs": runs,
         "candidates": candidates,
         "leaderboard": lb,
+        "pending": pending,
+        "channel_perf": channel_perf,
         "watchlist": watchlist,
         "generated": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
     }

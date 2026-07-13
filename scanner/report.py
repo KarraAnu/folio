@@ -41,8 +41,8 @@ def render(candidates: list[dict], run_id: int, recurring: set[str],
                            f"best {w['best_score'] or '?'})" for w in watchlist)
         lines += [f"⭐ **Conviction watchlist** (judge-supported in 2+ recent runs): {picks}", ""]
     lines += [
-        "| # | Ticker | Company | Theme | Judge score | Verdict | Media score | Theme status |",
-        "|---|--------|---------|-------|:-----------:|:-------:|:-----------:|--------------|",
+        "| # | Ticker | Channel | Company | Theme | Judge score | Verdict | Det score | Theme status |",
+        "|---|--------|---------|---------|-------|:-----------:|:-------:|:---------:|--------------|",
     ]
     for i, c in enumerate(candidates, 1):
         status = c.get("theme_status", "new")
@@ -54,8 +54,8 @@ def render(candidates: list[dict], run_id: int, recurring: set[str],
         verdict_cell = f"{_badge.get(verdict, '')} {verdict}" if verdict else "—"
         judge = c["vet_score"] if c.get("vet_score") is not None else "—"
         lines.append(
-            f"| {i} | {c['ticker']} | {c.get('company', '')} | {c['theme']} "
-            f"| {judge} | {verdict_cell} | {c.get('composite', '?')} | {status} |"
+            f"| {i} | {c['ticker']} | {c.get('channel', 'media')} | {c.get('company', '')} "
+            f"| {c['theme']} | {judge} | {verdict_cell} | {c.get('composite') or '—'} | {status} |"
         )
     lines.append("")
 
