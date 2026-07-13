@@ -25,15 +25,15 @@ def render(candidates: list[dict], run_id: int, recurring: set[str],
 
     _badge = {"supported": "✅", "mixed": "🟡", "contradicted": "❌"}
     lines = [
-        f"# Media Scan — Candidate Stocks — {today}",
+        f"# Stock Scan — Candidates — {today}",
         "",
         f"Run #{run_id}: {stats['item_count']} items ingested "
         f"({stats['new_item_count']} new), {stats['shortlist_count']} shortlisted, "
         f"{len(candidates)} candidates.",
         "",
-        "> Not investment advice. Ideas surfaced from media chatter; verify everything.",
+        "> Not investment advice. Ideas surfaced by discovery channels; verify everything.",
         "> Ranked by the **judge score** (final conviction after vetting the numbers), "
-        "not the media score.",
+        "not the discovery score.",
         "",
     ]
     if watchlist:
@@ -55,7 +55,8 @@ def render(candidates: list[dict], run_id: int, recurring: set[str],
         judge = c["vet_score"] if c.get("vet_score") is not None else "—"
         lines.append(
             f"| {i} | {c['ticker']} | {c.get('channel', 'media')} | {c.get('company', '')} "
-            f"| {c['theme']} | {judge} | {verdict_cell} | {c.get('composite') or '—'} | {status} |"
+            f"| {c['theme']} | {judge} | {verdict_cell} "
+            f"| {c.get('composite') or c.get('det_score') or '—'} | {status} |"
         )
     lines.append("")
 
@@ -66,11 +67,14 @@ def render(candidates: list[dict], run_id: int, recurring: set[str],
         lines.append(f"**Theme:** {c['theme']}  ")
         if c.get("role"):
             lines.append(f"**Role:** {c['role']}  ")
-        lines.append(
-            f"**Scores:** novelty {c.get('novelty', '?')}/10 · "
-            f"demand {c.get('demand', '?')}/10 · upside {c.get('upside', '?')}/10 · "
-            f"composite {c.get('composite', '?')}"
-        )
+        if c.get("composite") is not None:  # media scoring — other channels rank by det score
+            lines.append(
+                f"**Scores:** novelty {c.get('novelty', '?')}/10 · "
+                f"demand {c.get('demand', '?')}/10 · upside {c.get('upside', '?')}/10 · "
+                f"composite {c.get('composite', '?')}"
+            )
+        elif c.get("det_score") is not None:
+            lines.append(f"**Discovery score:** {c['det_score']} ({c.get('channel', '?')})")
         lines.append("")
         lines.append(c["thesis"])
         lines.append("")

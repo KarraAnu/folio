@@ -87,6 +87,16 @@ def _run(cfg, conn, progress, run_id, stage) -> int:
     ins = rank_insider(fmp.fetch_insider_purchases(icfg.get("lookback_days", 30)),
                        icfg.get("min_dollars", 50_000))
     cong = rank_congress(fmp.fetch_congress_purchases())
+    # insider filings cover every listed name — hold this channel to the same
+    # liquid universe as the rest (nano-caps trading 100 sh/day aren't actionable)
+    uni = db.universe_tickers(conn)
+    if uni:
+        before = len(ins) + len(cong)
+        ins = [r for r in ins if r["ticker"] in uni]
+        cong = [r for r in cong if r["ticker"] in uni]
+        dropped = before - len(ins) - len(cong)
+        if dropped:
+            progress(f"  insider: {dropped} outside the liquid universe — dropped")
     ins.sort(key=lambda r: r["det_score"], reverse=True)
     cong.sort(key=lambda r: r["det_score"], reverse=True)
     irows = [{"ticker": r["ticker"], "channel": "insider",

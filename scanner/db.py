@@ -646,10 +646,18 @@ def get_pending(conn) -> list[dict]:
 
 
 def mark_pending_judged(conn, ids: list[int], run_id: int):
+    if not ids:
+        return
     ph = ",".join("?" * len(ids))
+    tickers = [r["ticker"] for r in conn.execute(
+        f"SELECT DISTINCT ticker FROM pending_candidates WHERE id IN ({ph})", ids)]
+    # a judged ticker is judged in EVERY channel: sibling pending rows for the
+    # same name must not re-trigger a duplicate judgment before the re-open
+    # window (they'd double-spend quota and double-count channel cohorts)
+    tph = ",".join("?" * len(tickers))
     conn.execute(
         f"UPDATE pending_candidates SET status='judged', judged_run_id=? "
-        f"WHERE id IN ({ph})", [run_id, *ids])
+        f"WHERE status='pending' AND ticker IN ({tph})", [run_id, *tickers])
     conn.commit()
 
 

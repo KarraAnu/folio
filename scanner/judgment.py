@@ -143,6 +143,7 @@ def _to_candidate(p: dict, universe_names: dict[str, str]) -> dict:
             "evidence_urls": [],
         }
     c["channel"] = p["channel"]
+    c["det_score"] = p.get("det_score")
     c["_pending_id"] = p["id"]
     return c
 

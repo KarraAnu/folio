@@ -50,6 +50,27 @@ def test_pool_judged_blocks_then_reopens(tmp_path, monkeypatch):
     assert len(rows) == 1 and rows[0]["det_score"] == 9.0
 
 
+def test_judging_one_channel_marks_sibling_rows(tmp_path, monkeypatch):
+    """A ticker in two channels must not be re-judged via the second row
+    (run 21 re-judged 5 of run 20's tickers through duplicate channel rows)."""
+    conn = _conn(tmp_path, monkeypatch)
+    sdb.upsert_pending(conn, [
+        {"ticker": "MU", "channel": "revisions", "det_score": 27.0},
+        {"ticker": "MU", "channel": "screen", "det_score": 22.0},
+        {"ticker": "MU", "channel": "media", "det_score": 6.0},
+        {"ticker": "XX", "channel": "screen", "det_score": 9.0},
+    ])
+    rev_id = next(r["id"] for r in sdb.get_pending(conn)
+                  if r["ticker"] == "MU" and r["channel"] == "revisions")
+    sdb.mark_pending_judged(conn, [rev_id], run_id=5)
+    left = sdb.get_pending(conn)
+    assert [r["ticker"] for r in left] == ["XX"]  # all MU rows judged
+    judged = conn.execute(
+        "SELECT channel, judged_run_id FROM pending_candidates "
+        "WHERE ticker='MU' AND status='judged'").fetchall()
+    assert len(judged) == 3 and all(r["judged_run_id"] == 5 for r in judged)
+
+
 # ---- PEAD channel ----
 
 def _cal(sym, eps_a, eps_e, rev_a=110, rev_e=100, date="2026-07-09"):
