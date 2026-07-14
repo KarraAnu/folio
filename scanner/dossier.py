@@ -75,6 +75,7 @@ def build_dossier(conn, ticker: str) -> dict:
         "best_score": max(scores) if scores else None,
         "watchlisted": any(w["ticker"] == t for w in db.conviction_watchlist(conn)),
         "appearances": appearances,
+        "events": db.ticker_events(conn, t)[-12:],  # channel firing history
         "signals": signals,
         "mentions": mentions,
         "insider": insider,

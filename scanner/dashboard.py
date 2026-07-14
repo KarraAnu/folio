@@ -150,6 +150,7 @@ TEMPLATE = """<!DOCTYPE html>
       <th title="Which discovery channel surfaced it">Channel</th>
       <th>Why it surfaced</th>
       <th title="Deterministic score — comparable within a channel only">Score</th>
+      <th title="How many sweeps this signal has fired · arrow = score trend since first firing">Fires</th>
       <th title="Days since first surfaced">Age</th>
     </tr></thead>
     <tbody></tbody>
@@ -162,6 +163,7 @@ TEMPLATE = """<!DOCTYPE html>
     <input id="q" placeholder="filter ticker / theme / thesis..." size="34">
     <select id="runsel"></select>
     <span id="vetnote" class="flag" style="display:none"></span>
+    <span id="engnote" class="sub" style="display:none"></span>
   </div>
   <table id="cands">
     <thead><tr>
@@ -338,6 +340,9 @@ async function openDossier(t) {
       d.insider.map(i => `<div class="thesis">${esc(i.fetched_at)} [${esc(i.source)}]
         ${esc(i.details || "")}${i.vet_verdict ? ` — judged ${VERDICT_BADGE[i.vet_verdict]}
         ${i.vet_score ?? ""}: ${esc(i.vet_note || "")}` : ""}</div>`).join("") : ""}
+    ${(d.events || []).length ? `<h3>Channel firing history</h3><div class="thesis">${
+      d.events.map(ev => `<span class="sub">${esc((ev.fired_at || "").slice(0, 10))}</span>
+        ${chBadge(ev.channel)} ${ev.det_score ?? ""}`).join(" · ")}</div>` : ""}
     ${(d.signals || []).length ? `<h3>Signals</h3>` +
       d.signals.map(s => `<div class="thesis"><span class="sub">run ${s.run_id}</span>
         [${esc(s.source)}] ${esc(s.signal)}</div>`).join("") : ""}
@@ -383,6 +388,13 @@ function renderCands() {
       runrow.vet_note || "vet did not run"} · ranked by media score`;
     vetnote.style.display = "";
   } else vetnote.style.display = "none";
+  const engEl = document.getElementById("engnote");
+  const eng = (DATA.llm_stats || {})[run];
+  if (eng) {
+    engEl.textContent = `engine: ${eng.n} LLM calls · ${eng.ok} ok${
+      eng.bad ? ` · ⚠️ ${eng.bad} failed` : ""} · ${(eng.secs / 60).toFixed(1)}m LLM time`;
+    engEl.style.display = "";
+  } else engEl.style.display = "none";
   if (q) rows = rows.filter(c =>
     (c.ticker + " " + c.company + " " + c.theme + " " + c.thesis).toLowerCase().includes(q));
   rows.sort((a,b) => { const x = sortVal(a,sortKey), y = sortVal(b,sortKey);
@@ -474,15 +486,18 @@ function renderPending() {
   const rows = DATA.pending || [];
   document.querySelector("#pend tbody").innerHTML = rows.length ? rows.map(p => {
     const age = Math.max(0, Math.round((Date.now() - Date.parse(p.first_seen)) / 864e5));
+    const arrow = p.trend == null ? "" : p.trend > 0.5 ? " ↑" : p.trend < -0.5 ? " ↓" : "";
+    const fires = p.fires ? `×${p.fires}${arrow}` : "";
     return `<tr>
       <td>${tickerCell(p.ticker)}</td>
       <td>${chBadge(p.channel)}</td>
       <td class="thesis">${esc(p.why || "")}</td>
       <td class="score">${p.det_score ?? "—"}</td>
+      <td class="sub" title="${p.trend != null ? `score ${p.trend > 0 ? "+" : ""}${p.trend} since first firing` : ""}">${fires}</td>
       <td class="sub">${age === 0 ? "today" : age + "d"}</td>
     </tr>`;
   }).join("")
-    : '<tr><td colspan="5" class="empty">pool is empty — hit Sweep now</td></tr>';
+    : '<tr><td colspan="6" class="empty">pool is empty — hit Sweep now</td></tr>';
 }
 
 function renderChannelPerf() {
@@ -845,9 +860,34 @@ def build_data(conn) -> dict:
 
     from . import db as _db
     lb = _db.leaderboard(conn)
-    pending = [{k: p[k] for k in ("ticker", "channel", "det_score", "why",
-                                  "first_seen", "last_seen")}
-               for p in _db.get_pending(conn)]
+    # firing history per (ticker, channel): how many sweeps it has fired and
+    # how the det score moved since the first firing (persistence is signal)
+    ev_stats = {(r["ticker"], r["channel"]): r for r in conn.execute(
+        """SELECT ticker, channel, COUNT(*) AS fires,
+                  (SELECT det_score FROM channel_events e2 WHERE e2.ticker=e.ticker
+                     AND e2.channel=e.channel ORDER BY id LIMIT 1) AS first_score,
+                  (SELECT det_score FROM channel_events e2 WHERE e2.ticker=e.ticker
+                     AND e2.channel=e.channel ORDER BY id DESC LIMIT 1) AS last_score
+           FROM channel_events e GROUP BY ticker, channel""")}
+    pending = []
+    for p in _db.get_pending(conn):
+        row = {k: p[k] for k in ("ticker", "channel", "det_score", "why",
+                                 "first_seen", "last_seen")}
+        s = ev_stats.get((p["ticker"], p["channel"]))
+        row["fires"] = s["fires"] if s else None
+        row["trend"] = (round(s["last_score"] - s["first_score"], 2)
+                        if s and s["first_score"] is not None
+                        and s["last_score"] is not None else None)
+        pending.append(row)
+    # per-run LLM engine stats from the llm_calls ledger
+    llm_stats = {r["run_id"]: {"n": r["n"], "ok": r["ok"], "bad": r["bad"],
+                               "secs": r["secs"] or 0}
+                 for r in conn.execute(
+                     """SELECT run_id, COUNT(*) AS n, SUM(status='ok') AS ok,
+                               SUM(status IN ('error','quota')) AS bad,
+                               SUM(duration_s) AS secs
+                        FROM llm_calls WHERE run_id IS NOT NULL
+                        GROUP BY run_id""")}
     channel_perf = _db.channel_performance(conn)
     try:
         from .config import load_config
@@ -866,6 +906,7 @@ def build_data(conn) -> dict:
         "leaderboard": lb,
         "pending": pending,
         "channel_perf": channel_perf,
+        "llm_stats": llm_stats,
         "watchlist": watchlist,
         "generated": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
     }
