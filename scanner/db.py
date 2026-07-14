@@ -62,7 +62,8 @@ CREATE TABLE IF NOT EXISTS candidates (
     vet_numbers TEXT DEFAULT '[]',
     vet_model TEXT,                    -- which model judged (scores aren't comparable across)
     vet_prompt_ver TEXT,               -- prompt hash — calibration must segment by this
-    vet_p_beat REAL                    -- judge's P(beats SPY over 3m), 0-1; Brier-scored later
+    vet_p_beat REAL,                   -- judge's P(beats SPY over 3m), 0-1; Brier-scored later
+    vet_priced_in TEXT                 -- low | partial | high: how much the market pre-paid
 );
 CREATE TABLE IF NOT EXISTS term_stats (
     run_id INTEGER NOT NULL REFERENCES runs(id),
@@ -251,6 +252,9 @@ def _migrate_add_columns(conn: sqlite3.Connection):
         conn.execute("ALTER TABLE candidates ADD COLUMN vet_model TEXT")
         conn.execute("ALTER TABLE candidates ADD COLUMN vet_prompt_ver TEXT")
         conn.execute("ALTER TABLE candidates ADD COLUMN vet_p_beat REAL")
+    # v6.1: judge commits to how much the market already paid for the thesis
+    if "vet_priced_in" not in cols:
+        conn.execute("ALTER TABLE candidates ADD COLUMN vet_priced_in TEXT")
     icols = {r[1] for r in conn.execute("PRAGMA table_info(insider_candidates)")}
     if icols and "vet_model" not in icols:
         conn.execute("ALTER TABLE insider_candidates ADD COLUMN vet_model TEXT")
@@ -281,7 +285,7 @@ def connect() -> sqlite3.Connection:
         CREATE VIEW v_judgments AS
         SELECT r.id AS run_id, date(r.started_at) AS run_date, r.kind,
                c.ticker, c.channel, c.vet_score, c.vet_verdict, c.vet_p_beat,
-               c.flag_price, c.ret_2w, c.ret_1m, c.ret_3m,
+               c.vet_priced_in, c.flag_price, c.ret_2w, c.ret_1m, c.ret_3m,
                c.vet_model, c.vet_prompt_ver
         FROM candidates c JOIN runs r ON r.id = c.run_id
         WHERE c.vet_verdict IS NOT NULL;
@@ -369,8 +373,8 @@ def save_results(conn, run_id: int, candidates: list[dict]):
                (run_id, theme_id, ticker, company, role, composite, evidence_urls,
                 enrichment, flags, flag_price, flag_date,
                 vet_verdict, vet_score, vet_note, vet_bull, vet_bear, vet_numbers,
-                vet_model, vet_prompt_ver, vet_p_beat, channel)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                vet_model, vet_prompt_ver, vet_p_beat, vet_priced_in, channel)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (run_id, theme_ids[name], c["ticker"], c.get("company", ""),
              c.get("role", ""), c.get("composite"),
              json.dumps(c.get("evidence_urls", [])),
@@ -381,7 +385,7 @@ def save_results(conn, run_id: int, candidates: list[dict]):
              c.get("vet_bull"), c.get("vet_bear"),
              json.dumps(c.get("vet_numbers", [])),
              c.get("vet_model"), c.get("vet_prompt_ver"), c.get("vet_p_beat"),
-             c.get("channel", "media")),
+             c.get("vet_priced_in"), c.get("channel", "media")),
         )
     conn.commit()
 

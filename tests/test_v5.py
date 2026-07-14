@@ -6,10 +6,11 @@ import scanner.vet as vet
 from scanner.vet import VET_PROMPT, VET_TOOLS, prompt_version, vet_candidates
 
 
-def _ok_result(tickers, p=0.6):
+def _ok_result(tickers, p=0.6, priced_in="partial"):
     return ({"vettings": [{"ticker": t, "verdict": "supported", "score": 7.0,
                            "bull": "b", "bear": "r", "note": "n",
-                           "p_beat_spy_3m": p, "key_numbers": []}
+                           "p_beat_spy_3m": p, "priced_in": priced_in,
+                           "key_numbers": []}
                           for t in tickers]}, "ok")
 
 
@@ -46,6 +47,22 @@ def test_bad_probability_dropped(tmp_path, monkeypatch):
     vet_candidates(cands, _cfg(tmp_path), progress=lambda *_: None)
     assert "vet_p_beat" not in cands[0]      # out-of-range -> not stored
     assert cands[0]["vet_score"] == 7.0      # rest of the verdict still lands
+
+
+def test_priced_in_persisted_and_validated(tmp_path, monkeypatch):
+    monkeypatch.setattr(vet, "_run_vet",
+                        lambda p, b, *a, **k: _ok_result([x["ticker"] for x in b]))
+    cands = _cands(["AAA"])
+    vet_candidates(cands, _cfg(tmp_path), progress=lambda *_: None)
+    assert cands[0]["vet_priced_in"] == "partial"
+    # the judge is asked to commit to the dimension in the prompt
+    assert '"priced_in"' in VET_PROMPT and '"high"' in VET_PROMPT
+    # an off-schema value is dropped, not stored
+    monkeypatch.setattr(vet, "_run_vet",
+                        lambda p, b, *a, **k: _ok_result(["BBB"], priced_in="very"))
+    cands = _cands(["BBB"])
+    vet_candidates(cands, _cfg(tmp_path), progress=lambda *_: None)
+    assert "vet_priced_in" not in cands[0]
 
 
 def test_prompt_version_changes_with_prompt():

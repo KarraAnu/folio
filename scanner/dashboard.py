@@ -173,6 +173,7 @@ TEMPLATE = """<!DOCTYPE html>
       <th data-k="theme">Theme</th>
       <th data-k="rank" title="Judge's final risk-adjusted conviction, 0-10 — after vetting the numbers. This is the ranking.">Judge&nbsp;score</th>
       <th data-k="verdict" title="Bull/bear/judge verdict">Verdict</th>
+      <th data-k="priced_in" title="Judge's call on how much of the thesis the market has already paid for">Priced&nbsp;in</th>
       <th data-k="composite" title="Initial media-conviction score from the discovery pass, 0-10">Media&nbsp;score</th>
       <th data-k="novelty" title="Media pass: how early / underappreciated (1-10)">Novelty</th>
       <th data-k="demand" title="Media pass: strength of demand evidence (1-10)">Demand</th>
@@ -271,6 +272,7 @@ function rankScore(c) { return c.vet_score != null ? c.vet_score : (c.composite 
 function sortVal(c, k) {
   if (k === "rank") return rankScore(c);
   if (k === "verdict") return VERDICT_RANK[c.vet_verdict] ?? 0;
+  if (k === "priced_in") return {low: 3, partial: 2, high: 1}[c.vet_priced_in] ?? 0;
   return c[k];
 }
 
@@ -287,6 +289,13 @@ function tickerLink(t) {
 function chBadge(ch) {
   ch = ch || "media";
   return `<span class="ch ch-${esc(ch)}">${esc(ch)}</span>`;
+}
+// how much of the thesis the market already paid for (judge's committed call)
+function piBadge(pi) {
+  if (!pi) return "—";
+  const cls = pi === "low" ? "new" : pi === "high" ? "flag" : "sub";
+  const dot = pi === "low" ? "🟢" : pi === "high" ? "🔴" : "🟡";
+  return `<span class="${cls}">${dot} ${esc(pi)}</span>`;
 }
 // ticker + dossier affordance — the entity-centric history view (app only)
 function tickerCell(t) {
@@ -309,7 +318,8 @@ async function openDossier(t) {
     <div class="dj ${a.vet_verdict || ""}">
       <b>run ${a.run_id}</b> <span class="sub">${esc(a.date)}</span> ${chBadge(a.channel)} —
       ${a.vet_verdict ? `${VERDICT_BADGE[a.vet_verdict]} ${esc(a.vet_verdict)}
-        <b>${a.vet_score ?? "?"}</b>${fmtP(a.vet_p_beat)}` : `<span class="sub">not judged</span>`}
+        <b>${a.vet_score ?? "?"}</b>${fmtP(a.vet_p_beat)}${
+        a.vet_priced_in ? ` · priced-in ${piBadge(a.vet_priced_in)}` : ""}` : `<span class="sub">not judged</span>`}
       · <span class="sub">media ${a.composite ?? "?"}</span>
       <div class="thesis">${esc(a.theme || "")}</div>
       ${a.vet_note ? `<div class="thesis">${esc(a.vet_note)}</div>` : ""}
@@ -417,6 +427,7 @@ function renderCands() {
         c.prior_judgment && c.prior_judgment.score != null
           ? `<br><span class="sub" title="the judge's prior verdict on ${esc(c.prior_judgment.date)}">prev ${c.prior_judgment.score}</span>` : ""}</td>
       <td>${c.vet_verdict ? (VERDICT_BADGE[c.vet_verdict] + " " + c.vet_verdict) : "—"}</td>
+      <td>${piBadge(c.vet_priced_in)}</td>
       <td>${c.composite ?? "?"}</td>
       <td>${c.novelty ?? ""}</td><td>${c.demand ?? ""}</td><td>${c.upside ?? ""}</td>
       <td><details><summary>thesis + evidence</summary>
@@ -428,6 +439,7 @@ function renderCands() {
           {supported: "✅", mixed: "🟡", contradicted: "❌"}[c.vet_verdict]} ${esc(c.vet_verdict.toUpperCase())}:</b> ${esc(c.vet_note || "")}${
           (c.vet_numbers || []).length ? " — " + esc(c.vet_numbers.join(" · ")) : ""}
           ${c.vet_p_beat != null ? `<br><b>P(beats SPY, 3m):</b> ${Math.round(c.vet_p_beat * 100)}%` : ""}
+          ${c.vet_priced_in ? `<br><b>Priced in:</b> ${piBadge(c.vet_priced_in)}` : ""}
           ${c.vet_model ? `<br><span class="sub">judged by ${esc(c.vet_model)} · prompt ${esc(c.vet_prompt_ver || "?")}</span>` : ""}</div>` : ""}
         ${(c.numbers || []).length ? `<div class="thesis"><b>Numbers:</b> ${esc(c.numbers.join(" · "))}</div>` : ""}
         ${c.flags.length ? `<div class="flag">⚠️ ${esc(c.flags.join(" · "))}</div>` : ""}
@@ -851,6 +863,7 @@ def build_data(conn) -> dict:
             "vet_bear": d.get("vet_bear"),
             "vet_numbers": json.loads(d.get("vet_numbers") or "[]"),
             "vet_p_beat": d.get("vet_p_beat"),
+            "vet_priced_in": d.get("vet_priced_in"),
             "vet_model": d.get("vet_model"),
             "vet_prompt_ver": d.get("vet_prompt_ver"),
             "etf_peers": json.loads(d.get("etf_peers") or "[]"),

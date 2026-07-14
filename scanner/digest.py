@@ -12,6 +12,7 @@ from email.mime.text import MIMEText
 from . import db
 
 _BADGE = {"supported": "✅", "mixed": "🟡", "contradicted": "❌"}
+_PI = {"low": "🟢", "partial": "🟡", "high": "🔴"}
 _ACTION = {"hold": ("HOLD", "#6b7280"), "add": ("ADD", "#16a34a"),
            "trim": ("TRIM", "#d97706")}
 
@@ -52,8 +53,10 @@ def render_scan_digest(conn, run_id: int, cfg: dict) -> tuple[str, str]:
         f"<td style='{_TD}'><b>{_e(c['ticker'])}</b> "
         f"<span style='color:#999;font-size:11px'>{_e(c.get('channel') or 'media')}</span></td>"
         f"<td style='{_TD}'>{c['vet_score'] if c.get('vet_score') is not None else '—'}</td>"
-        f"<td style='{_TD}'>{_BADGE.get(c.get('vet_verdict'), '—')} {_e(c.get('vet_verdict') or '')}</td>"
-        f"<td style='{_TD};color:#555'>{_e((c.get('theme') or '')[:70])}</td></tr>"
+        f"<td style='{_TD}'>{_BADGE.get(c.get('vet_verdict'), '—')} {_e(c.get('vet_verdict') or '')}"
+        + (f" <span style='color:#999;font-size:11px'>· {_PI.get(c['vet_priced_in'], '')} "
+           f"{_e(c['vet_priced_in'])} priced-in</span>" if c.get("vet_priced_in") else "")
+        + f"</td><td style='{_TD};color:#555'>{_e((c.get('theme') or '')[:70])}</td></tr>"
         for i, c in enumerate(cands, 1))
 
     vetless = ""

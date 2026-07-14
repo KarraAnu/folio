@@ -14,8 +14,8 @@ def build_dossier(conn, ticker: str) -> dict:
     for r in conn.execute(
         """SELECT c.run_id, r.started_at, c.company, c.composite, c.vet_score,
                   c.vet_verdict, c.vet_note, c.vet_bull, c.vet_bear, c.vet_p_beat,
-                  c.vet_model, c.vet_prompt_ver, c.flag_price, c.channel,
-                  c.ret_2w, c.ret_1m, c.ret_3m, t.name AS theme
+                  c.vet_priced_in, c.vet_model, c.vet_prompt_ver, c.flag_price,
+                  c.channel, c.ret_2w, c.ret_1m, c.ret_3m, t.name AS theme
            FROM candidates c JOIN themes t ON t.id = c.theme_id
            JOIN runs r ON r.id = c.run_id
            WHERE c.ticker = ? ORDER BY c.run_id DESC""", (t,)):
@@ -29,6 +29,7 @@ def build_dossier(conn, ticker: str) -> dict:
             "vet_verdict": r["vet_verdict"],
             "vet_note": r["vet_note"],
             "vet_p_beat": r["vet_p_beat"],
+            "vet_priced_in": r["vet_priced_in"],
             "judged_by": (f"{r['vet_model']}/{r['vet_prompt_ver']}"
                           if r["vet_model"] else None),
             "flag_price": r["flag_price"],

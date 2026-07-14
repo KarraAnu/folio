@@ -41,8 +41,8 @@ def render(candidates: list[dict], run_id: int, recurring: set[str],
                            f"best {w['best_score'] or '?'})" for w in watchlist)
         lines += [f"⭐ **Conviction watchlist** (judge-supported in 2+ recent runs): {picks}", ""]
     lines += [
-        "| # | Ticker | Channel | Company | Theme | Judge score | Verdict | Det score | Theme status |",
-        "|---|--------|---------|---------|-------|:-----------:|:-------:|:---------:|--------------|",
+        "| # | Ticker | Channel | Company | Theme | Judge score | Verdict | Priced in | Det score | Theme status |",
+        "|---|--------|---------|---------|-------|:-----------:|:-------:|:---------:|:---------:|--------------|",
     ]
     for i, c in enumerate(candidates, 1):
         status = c.get("theme_status", "new")
@@ -52,10 +52,13 @@ def render(candidates: list[dict], run_id: int, recurring: set[str],
             status += " · ticker seen before"
         verdict = c.get("vet_verdict")
         verdict_cell = f"{_badge.get(verdict, '')} {verdict}" if verdict else "—"
+        pi = c.get("vet_priced_in")
+        pi_cell = {"low": "🟢 low", "partial": "🟡 partial",
+                   "high": "🔴 high"}.get(pi, "—")
         judge = c["vet_score"] if c.get("vet_score") is not None else "—"
         lines.append(
             f"| {i} | {c['ticker']} | {c.get('channel', 'media')} | {c.get('company', '')} "
-            f"| {c['theme']} | {judge} | {verdict_cell} "
+            f"| {c['theme']} | {judge} | {verdict_cell} | {pi_cell} "
             f"| {c.get('composite') or c.get('det_score') or '—'} | {status} |"
         )
     lines.append("")
@@ -110,6 +113,8 @@ def render(candidates: list[dict], run_id: int, recurring: set[str],
                 lines.append("  — " + " · ".join(c["vet_numbers"]))
             if c.get("vet_p_beat") is not None:
                 lines.append(f"  — P(beats SPY, 3m): {c['vet_p_beat']:.0%}")
+            if c.get("vet_priced_in"):
+                lines.append(f"  — Priced in: {c['vet_priced_in']}")
             lines.append("")
         if c.get("flags"):
             lines.append("⚠️ " + " · ".join(c["flags"]))

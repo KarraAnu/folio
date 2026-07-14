@@ -103,6 +103,19 @@ Also emit p_beat_spy_3m per candidate: YOUR probability (0-1) that the stock out
 SPY over the next 3 months. This gets scored against realized returns — calibration beats
 confidence. A coin-flip belief is 0.5; do not inflate to match an exciting story.
 
+Also emit priced_in per candidate — commit to how much of the thesis the market has
+ALREADY paid for. This is a separate dimension from the verdict (a thesis can be true
+AND fully paid for). Anchor it in numbers, not vibes:
+- "low": fundamentals/estimates grew FASTER than the price — the multiple compressed vs
+  its own history, or the catalyst is not yet reflected
+- "partial": some pre-payment but demonstrable runway left — say what carries the rest
+- "high": the price ran ahead of the fundamentals — multiple at the top of its own
+  range, or implied expectations (reverse_dcf) already assume the thesis plays out
+A big run-up alone is NOT "high" if earnings grew into it (cite the multiple vs its own
+history); a cheap-looking multiple at a cycle peak is NOT "low" (normalize first).
+Your score should already reflect this — priced_in makes the discount visible instead
+of a hedge buried in prose.
+
 Respond with ONLY a JSON object, no markdown fences, matching:
 {"vettings": [{"ticker": str,
 "bull": str (1-2 sentences, the strongest numbers-backed case FOR),
@@ -110,6 +123,7 @@ Respond with ONLY a JSON object, no markdown fences, matching:
 "verdict": "supported"|"mixed"|"contradicted",
 "score": number (0-10, the final ranking conviction),
 "p_beat_spy_3m": number (0-1, calibrated probability of beating SPY over 3 months),
+"priced_in": "low"|"partial"|"high" (how much the market already paid for the thesis),
 "note": str (the judge's 1-2 sentence synthesis: what decided it),
 "key_numbers": [str, ...] (2-4 short "metric: value" strings)}]}
 
@@ -224,6 +238,8 @@ def vet_candidates(candidates: list[dict], cfg: dict, progress=print,
         p = v.get("p_beat_spy_3m")
         if isinstance(p, (int, float)) and 0 <= p <= 1:
             c["vet_p_beat"] = round(float(p), 2)
+        if v.get("priced_in") in ("low", "partial", "high"):
+            c["vet_priced_in"] = v["priced_in"]
         hit += 1
     progress(f"  vet: verdicts for {hit}/{len(candidates)} candidates")
     suffix = f" ({note})" if note != "ok" else ""
