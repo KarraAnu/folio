@@ -399,6 +399,16 @@ continuity, never as data: never cite its numbers as current (re-pull via tools)
 on what CHANGED since; if the action or score moves meaningfully from the prior call,
 the note must say what changed.
 
+Holdings may carry "scanner_warnings" — deterministic early-warning flags computed by
+the daily sweep (consensus EPS cuts, sharp drawdowns, large insider selling). You MUST
+address each one in the bear case: verify it with a tool and say whether it changes the
+call or is benign (e.g. founder selling on a plan after a big run may be noise; an
+estimate cut into a report is not).
+
+Holdings may carry "next_earnings" — a CONFIRMED upcoming report date. Weigh it in the
+action: recommending "add" days before a print is a bet on the print — say so explicitly
+if you make it, or say whether waiting for the report is the better entry.
+
 Judge on the FORWARD case, not the paper gain/loss — being up doesn't mean add, being down
 doesn't mean trim. Every number you cite must come from a tool result.
 

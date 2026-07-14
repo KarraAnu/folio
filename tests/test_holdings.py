@@ -37,6 +37,34 @@ def test_holding_eval_persist(tmp_path, monkeypatch):
     assert latest["MSFT"]["catalysts"] == ["news"]
 
 
+def test_holdings_brief_carries_warnings_and_earnings(monkeypatch, tmp_path):
+    """The position judge sees the sweep's early-warning flags + report date."""
+    import scanner.db as sdb
+    monkeypatch.setattr(sdb, "DB_PATH", tmp_path / "t.db")
+    conn = sdb.connect()
+    sdb.set_holding(conn, "MSFT", 2.0, 800.0)
+    sdb.save_holdings_watch(conn, [{"ticker": "MSFT",
+                                    "flags": ["insider selling $9.0M (30d)"]}])
+    sdb.save_earnings_dates(conn, {"MSFT": "2099-07-29"})
+    monkeypatch.setattr(holdings, "load_stock_assist", lambda cfg: {})
+    monkeypatch.setattr(holdings, "_book_context", lambda sa, conn: {})
+    monkeypatch.setattr(holdings, "_recent_catalysts", lambda sa, t: [])
+    seen = {}
+
+    def fake_vet(briefs, cash, book, cfg, progress=print, cancel=None):
+        seen["briefs"] = briefs
+        return []
+
+    monkeypatch.setattr(vet, "vet_holdings", fake_vet)
+    holdings.evaluate_holdings(conn, {}, progress=lambda *_: None)
+    b = seen["briefs"][0]
+    assert b["scanner_warnings"] == ["insider selling $9.0M (30d)"]
+    assert b["next_earnings"] == "2099-07-29"
+    # and the prompt tells the judge what to do with both
+    assert "scanner_warnings" in vet.HOLDINGS_PROMPT
+    assert "next_earnings" in vet.HOLDINGS_PROMPT
+
+
 def test_vet_holdings_maps_actions(monkeypatch, tmp_path):
     # patch the shared launcher to return a canned judge response
     (tmp_path / "server.py").touch()   # self-contained fake numbers repo

@@ -92,6 +92,8 @@ def evaluate_holdings(conn, cfg: dict, progress: Callable[[str], None] = print,
     with ThreadPoolExecutor(max_workers=8) as pool:
         catalysts = list(pool.map(lambda h: _recent_catalysts(sa, h["ticker"]), holdings))
     prior = db.latest_holding_evals(conn)  # judgment memory: the judge's last calls
+    watch = {r["ticker"]: r["flags"] for r in db.holdings_watch(conn)}
+    edates = db.earnings_dates(conn)
     briefs = []
     for i, (h, cats) in enumerate(zip(holdings, catalysts), 1):
         progress(f"  {h['ticker']}: {len(cats)} recent headlines pulled")
@@ -107,6 +109,12 @@ def evaluate_holdings(conn, cfg: dict, progress: Callable[[str], None] = print,
                                    "action": pe.get("action"),
                                    "score": pe.get("score"),
                                    "note": pe.get("note")}
+        # deterministic early-warning flags from the latest sweep (see prompt)
+        if h["ticker"] in watch:
+            brief["scanner_warnings"] = watch[h["ticker"]]
+        # confirmed upcoming report date — event risk for the position call
+        if h["ticker"] in edates:
+            brief["next_earnings"] = edates[h["ticker"]]
         briefs.append(brief)
     progress(f"@stage news {len(holdings)}/{len(holdings)}")
 
