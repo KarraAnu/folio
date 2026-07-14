@@ -84,6 +84,90 @@ def update_returns(conn) -> int:
     return filled
 
 
+def _spearman(pairs: list[tuple[float, float]]) -> float | None:
+    """Rank correlation between two paired series (ties broken by order)."""
+    n = len(pairs)
+    if n < 4:
+        return None
+
+    def ranks(vals):
+        order = sorted(range(n), key=lambda i: vals[i])
+        r = [0] * n
+        for rank, i in enumerate(order):
+            r[i] = rank
+        return r
+
+    rx = ranks([p[0] for p in pairs])
+    ry = ranks([p[1] for p in pairs])
+    d2 = sum((rx[i] - ry[i]) ** 2 for i in range(n))
+    return 1 - 6 * d2 / (n * (n * n - 1))
+
+
+def interim_read(conn, progress=print) -> dict:
+    """Early, unmatured read: return since flag (live quote) vs SPY-since-flag.
+
+    The fixed horizons stay the canonical scoreboard; this answers "how are the
+    judge's calls going so far?" from day one. Picks of different ages are mixed
+    together, so per-group avg age is reported — never compare channels here
+    without checking it."""
+    rows = conn.execute(
+        """SELECT run_id, ticker, channel, vet_verdict, vet_score, flag_price,
+                  date(flag_date) AS fd FROM candidates
+           WHERE vet_verdict IS NOT NULL AND flag_price IS NOT NULL
+             AND vet_score IS NOT NULL""").fetchall()
+    if not rows:
+        return {}
+    today = datetime.now().date()
+    earliest = min(date.fromisoformat(r["fd"]) for r in rows)
+    tickers = sorted({r["ticker"] for r in rows})
+    quotes: dict[str, float] = {}
+    with httpx.Client(timeout=20) as client:
+        spy_closes = _daily_closes(client, "SPY", earliest, today)
+        for t in [*tickers, "SPY"]:
+            data = _get(client, "/stable/quote", quiet=True, symbol=t)
+            if isinstance(data, list) and data and data[0].get("price"):
+                quotes[t] = float(data[0]["price"])
+    if "SPY" not in quotes:
+        progress("  interim: no SPY quote — skipping early read")
+        return {}
+
+    picks = []
+    for r in rows:
+        now = quotes.get(r["ticker"])
+        spy_base = _close_on_or_after(spy_closes, date.fromisoformat(r["fd"]))
+        if not now or not r["flag_price"] or not spy_base:
+            continue
+        ret = (now / r["flag_price"] - 1) * 100
+        excess = ret - (quotes["SPY"] / spy_base - 1) * 100
+        picks.append({
+            "run_id": r["run_id"], "ticker": r["ticker"], "channel": r["channel"],
+            "verdict": r["vet_verdict"], "score": r["vet_score"],
+            "age_days": (today - date.fromisoformat(r["fd"])).days,
+            "ret": round(ret, 1), "excess": round(excess, 1),
+        })
+
+    def agg(group):
+        out = {}
+        for key, xs in group.items():
+            ex = [p["excess"] for p in xs]
+            out[key] = {"n": len(ex), "avg": round(sum(ex) / len(ex), 1),
+                        "win": round(100 * sum(1 for e in ex if e > 0) / len(ex)),
+                        "avg_age": round(sum(p["age_days"] for p in xs) / len(xs))}
+        return out
+
+    by_verdict: dict[str, list] = {}
+    by_channel: dict[str, list] = {}
+    for p in picks:
+        by_verdict.setdefault(p["verdict"], []).append(p)
+        by_channel.setdefault(p["channel"], []).append(p)
+    return {
+        "picks": picks,
+        "by_verdict": agg(by_verdict),
+        "by_channel": agg(by_channel),
+        "spearman": _spearman([(p["score"], p["excess"]) for p in picks]),
+    }
+
+
 def spy_returns(conn) -> dict[int, dict[str, float]]:
     """Benchmark: SPY return over each run's flag windows. Returns run_id -> {col: pct}."""
     rows = conn.execute(

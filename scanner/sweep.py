@@ -133,6 +133,18 @@ def _run(cfg, conn, progress, run_id, stage, cancel=None) -> int:
         conn, cfg.get("channels", {}).get("pending_ttl_days", 14))
     if expired:
         progress(f"pool: {expired} stale candidates expired")
+
+    # returns don't fill themselves: mature any elapsed backtest horizons on the
+    # sweep's daily cadence (no-op until the first flags turn 2 weeks old)
+    from .config import fmp_api_key
+    if fmp_api_key():
+        try:
+            from .backtest import update_returns
+            filled = update_returns(conn)
+            if filled:
+                progress(f"backtest: {filled} horizon returns matured and filled")
+        except Exception as e:
+            progress(f"backtest: return fill failed ({e}) — continuing")
     pending = db.get_pending(conn)
     db.finish_run(conn, run_id, len(items), new_count, len(pending))
     by_ch: dict[str, int] = {}

@@ -185,8 +185,28 @@ def performance():
             line += f" | SPY {spy_avg:+.1f}% | alpha {avg - spy_avg:+.1f}%"
         print(line)
 
+    # interim read: return-since-flag vs SPY on live quotes — available from
+    # day one, ages mixed (avg age shown); the horizons above stay canonical
+    from .backtest import interim_read
+    interim = interim_read(conn)
+    if interim:
+        print("\n--- INTERIM (since flag vs SPY, live quotes — unmatured, ages vary) ---")
+        for v in ("supported", "mixed", "contradicted"):
+            a = interim["by_verdict"].get(v)
+            if a:
+                print(f"  {v:<13} n={a['n']:>3}  avg {a['avg']:+.1f}%  "
+                      f"win {a['win']}%  (avg age {a['avg_age']}d)")
+        print("  by channel:")
+        for chn, a in sorted(interim["by_channel"].items(),
+                             key=lambda kv: -kv[1]["avg"]):
+            print(f"    {chn:<11} n={a['n']:>3}  avg {a['avg']:+.1f}%  "
+                  f"(avg age {a['avg_age']}d — don't compare unequal ages)")
+        if interim["spearman"] is not None:
+            print(f"  Spearman(judge score, excess) = {interim['spearman']:+.2f} "
+                  f"(n={len(interim['picks'])})")
+
     if not any_elapsed:
-        print("no horizons elapsed yet — shortest window is 2 weeks after flag date")
+        print("\nno horizons matured yet — shortest window is 2 weeks after flag date")
         return
 
     # crude calibration: do higher scores earn more?
