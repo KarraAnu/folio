@@ -746,8 +746,12 @@ function renderHoldings() {
     `${rows.length} positions · cost $${cost.toLocaleString()} · cash $${cash.toLocaleString()}`;
   document.querySelector("#holdings tbody").innerHTML = rows.map(h => {
     const e = HOLD.evals[h.ticker];
+    // position call (hold/add/trim on YOUR shares) — a different question from
+    // the Judged tab's verdicts, which grade a discovery signal for new money
     const badge = e && ACTION[e.action]
-      ? `<b style="color:${ACTION[e.action][1]}">${ACTION[e.action][0]}</b>` : "—";
+      ? `<b style="color:${ACTION[e.action][1]}" title="position call from holdings-eval on ${
+          esc((e.evaluated_at || "").slice(0, 10))} — hold/add/trim your shares; separate from the judge's signal verdicts on the Judged tab">${
+          ACTION[e.action][0]}</b><div class="sub">${esc((e.evaluated_at || "").slice(0, 10))}</div>` : "—";
     const ed = (HOLD.earnings || {})[h.ticker];
     const edDays = ed ? Math.round((Date.parse(ed) - Date.now()) / 864e5) : null;
     const earn = ed && edDays >= 0
