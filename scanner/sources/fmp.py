@@ -201,6 +201,21 @@ def fetch_earnings_next(days: int = 21) -> dict[str, str]:
     return out
 
 
+def fetch_quote_price(client: httpx.Client, ticker: str) -> float | None:
+    data = _get(client, "/stable/quote", quiet=True, symbol=ticker)
+    if isinstance(data, list) and data and data[0].get("price") is not None:
+        return float(data[0]["price"])
+    return None
+
+
+def fetch_target_consensus(client: httpx.Client, ticker: str) -> float | None:
+    """Analyst consensus price target (None when uncovered/unavailable)."""
+    data = _get(client, "/stable/price-target-consensus", quiet=True, symbol=ticker)
+    if isinstance(data, list) and data and data[0].get("targetConsensus"):
+        return float(data[0]["targetConsensus"])
+    return None
+
+
 def fetch_insider_sales_dollars(client: httpx.Client, ticker: str,
                                 days: int = 30) -> float | None:
     """Open-market insider sales ($, S-Sale filings) in the window; None on error."""

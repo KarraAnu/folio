@@ -20,9 +20,20 @@ EARNINGS_SOON_DAYS = 7
 
 
 def holding_flags(est: dict, chg: dict, sold_dollars: float | None,
-                  next_earnings: str | None, today: date) -> list[str]:
+                  next_earnings: str | None, today: date,
+                  price: float | None = None,
+                  target: float | None = None) -> list[str]:
     """Pure flag logic: which loud, checkable warnings apply to one holding."""
     flags = []
+    # fragility divergence (the pre-crash IBM signature): price past what
+    # analysts will underwrite while targets aren't rising and estimates
+    # aren't chasing — rallies WITH street support never qualify
+    if price and target and price > target:
+        ptm = est.get("pt_momentum_pct")
+        r90 = est.get("rev_90d_pct")
+        if (ptm is None or ptm <= 0) and (r90 is None or r90 < 5):
+            flags.append(f"priced past consensus target (${price:,.0f} vs "
+                         f"${target:,.0f}) with targets/estimates not rising")
     r30, r90 = est.get("rev_30d_pct"), est.get("rev_90d_pct")
     if r30 is not None and r30 <= REV_CUT_30D:
         flags.append(f"consensus EPS cut {r30:+.0f}% (30d)")
@@ -76,8 +87,14 @@ def run_watch(conn, cfg: dict, progress=print):
                 sold = fmp.fetch_insider_sales_dollars(client, t)
             except Exception:
                 sold = None
+            try:
+                price = fmp.fetch_quote_price(client, t)
+                target = fmp.fetch_target_consensus(client, t)
+            except Exception:
+                price = target = None
             flags = holding_flags(cache.get(t, {}), chg, sold,
-                                  known.get(t), today)
+                                  known.get(t), today,
+                                  price=price, target=target)
             if flags:
                 rows.append({"ticker": t, "flags": flags})
     db.save_holdings_watch(conn, rows)

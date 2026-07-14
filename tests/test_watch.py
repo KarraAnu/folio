@@ -22,6 +22,29 @@ def test_holding_flags_thresholds():
     assert holding_flags({}, {}, None, None, today) == []
 
 
+def test_fragility_divergence_flag():
+    """Pre-crash IBM signature: above target + targets/estimates not rising."""
+    today = date(2026, 7, 14)
+    ibm = {"pt_momentum_pct": -2.3, "rev_90d_pct": 0.6}
+    flags = holding_flags(ibm, {}, None, None, today, price=290.0, target=288.0)
+    assert flags == ["priced past consensus target ($290 vs $288) "
+                     "with targets/estimates not rising"]
+    # rising targets suppress it (momentum name the street is chasing)
+    mu = {"pt_momentum_pct": 9.6, "rev_90d_pct": 53.1}
+    assert holding_flags(mu, {}, None, None, today,
+                         price=985.0, target=900.0) == []
+    # estimates chasing also suppress it, even with flat targets
+    chased = {"pt_momentum_pct": 0.0, "rev_90d_pct": 12.0}
+    assert holding_flags(chased, {}, None, None, today,
+                         price=100.0, target=95.0) == []
+    # below target never fires regardless of momentum
+    assert holding_flags(ibm, {}, None, None, today,
+                         price=250.0, target=288.0) == []
+    # above target with NO coverage data at all -> flag (nothing underwrites it)
+    assert holding_flags({}, {}, None, None, today,
+                         price=100.0, target=90.0) != []
+
+
 def test_earnings_and_watch_roundtrip(tmp_path, monkeypatch):
     monkeypatch.setattr(sdb, "DB_PATH", tmp_path / "t.db")
     conn = sdb.connect()
