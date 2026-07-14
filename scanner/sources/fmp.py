@@ -175,11 +175,43 @@ def fetch_earnings_calendar(days_back: int = 3) -> list[dict]:
 
 
 def fetch_price_change(client: httpx.Client, ticker: str) -> dict:
-    """Momentum snapshot {chg_3m_pct, chg_6m_pct, chg_1y_pct} for one ticker."""
+    """Momentum snapshot {chg_1m/3m/6m/1y_pct} for one ticker."""
     perf = _get(client, "/stable/stock-price-change", quiet=True, symbol=ticker)
     p = (perf[0] if isinstance(perf, list) and perf else {}) or {}
-    return {"chg_3m_pct": p.get("3M"), "chg_6m_pct": p.get("6M"),
-            "chg_1y_pct": p.get("1Y")}
+    return {"chg_1m_pct": p.get("1M"), "chg_3m_pct": p.get("3M"),
+            "chg_6m_pct": p.get("6M"), "chg_1y_pct": p.get("1Y")}
+
+
+def fetch_earnings_next(days: int = 21) -> dict[str, str]:
+    """Earliest scheduled report date per symbol over the next N days."""
+    if not fmp_api_key():
+        return {}
+    from datetime import date, timedelta
+    today = date.today()
+    out: dict[str, str] = {}
+    with httpx.Client(timeout=30) as client:
+        data = _get(client, "/stable/earnings-calendar", quiet=True,
+                    **{"from": today.isoformat(),
+                       "to": (today + timedelta(days=days)).isoformat()})
+    for r in data if isinstance(data, list) else []:
+        sym = (r.get("symbol") or "").upper()
+        d = (r.get("date") or "")[:10]
+        if sym and d and (sym not in out or d < out[sym]):
+            out[sym] = d
+    return out
+
+
+def fetch_insider_sales_dollars(client: httpx.Client, ticker: str,
+                                days: int = 30) -> float | None:
+    """Open-market insider sales ($, S-Sale filings) in the window; None on error."""
+    from datetime import date, timedelta
+    data = _get(client, "/stable/insider-trading/search", quiet=True,
+                symbol=ticker, transactionType="S-Sale", page=0, limit=100)
+    if not isinstance(data, list):
+        return None
+    cutoff = (date.today() - timedelta(days=days)).isoformat()
+    return sum((r.get("securitiesTransacted") or 0) * (r.get("price") or 0)
+               for r in data if (r.get("transactionDate") or "") >= cutoff)
 
 
 def fetch_insider_purchases(lookback_days: int = 30, max_pages: int = 10) -> list[dict]:

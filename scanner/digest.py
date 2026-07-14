@@ -79,6 +79,22 @@ def render_scan_digest(conn, run_id: int, cfg: dict) -> tuple[str, str]:
         f"{_BADGE.get(c.get('vet_verdict'), '')} — {_e(c.get('vet_note') or '')}</p>"
         for c in cands[:3] if c.get("vet_note"))
 
+    # holdings early-warning (computed by the latest sweep) + upcoming reports
+    hw = db.holdings_watch(conn)
+    edates = db.earnings_dates(conn)
+    holds = {h["ticker"] for h in db.get_holdings(conn) if h["ticker"] != "CASH"}
+    reporting = sorted((t, d) for t, d in edates.items() if t in holds)
+    hw_html = ""
+    if hw or reporting:
+        items = "".join(
+            f"<p style='font-size:13px;margin:3px 0'>⚠️ <b>{_e(r['ticker'])}</b> — "
+            f"{_e(' · '.join(r['flags']))}</p>" for r in hw)
+        if reporting:
+            items += ("<p style='font-size:13px;margin:3px 0'>📅 Earnings: "
+                      + " · ".join(f"<b>{_e(t)}</b> {_e(d)}" for t, d in reporting)
+                      + "</p>")
+        hw_html = f"<h3 style='margin-bottom:2px'>Holdings watch</h3>{items}"
+
     body = f"""<div style="font-family:-apple-system,'Segoe UI',sans-serif;max-width:640px">
 <h2 style="margin-bottom:4px">Media scan #{run_id} — {date}</h2>
 <p style="color:#555;font-size:13px">{run['item_count']} items ({run['new_item_count']} new),
@@ -92,6 +108,7 @@ Ranked by judge score. Not investment advice.</p>
 </table>
 <h3 style="margin-bottom:2px">Top judge calls</h3>
 {notes}
+{hw_html}
 <p style="color:#999;font-size:12px">Full report with bull/bear/evidence: reports/{date}-run{run_id}.md (desktop app)</p>
 </div>"""
     return subject, body

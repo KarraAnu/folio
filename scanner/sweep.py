@@ -128,6 +128,15 @@ def _run(cfg, conn, progress, run_id, stage, cancel=None) -> int:
     counts["screen"] = db.upsert_pending(conn, rows, run_id)
     progress(f"screen: {len(rows)} surfaced ({counts['screen']} new)")
 
+    stage("watch")
+    from .config import fmp_api_key
+    if fmp_api_key():
+        try:
+            from .watch import run_watch
+            run_watch(conn, cfg, progress)
+        except Exception as e:
+            progress(f"watch: failed ({e}) — continuing")
+
     stage("pool")
     expired = db.expire_pending(
         conn, cfg.get("channels", {}).get("pending_ttl_days", 14))

@@ -115,6 +115,9 @@ def render(candidates: list[dict], run_id: int, recurring: set[str],
                 lines.append(f"  — P(beats SPY, 3m): {c['vet_p_beat']:.0%}")
             if c.get("vet_priced_in"):
                 lines.append(f"  — Priced in: {c['vet_priced_in']}")
+        if c.get("next_earnings"):
+            lines.append(f"📅 reports {c['next_earnings']}")
+            lines.append("")
             lines.append("")
         if c.get("flags"):
             lines.append("⚠️ " + " · ".join(c["flags"]))

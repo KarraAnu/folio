@@ -52,7 +52,10 @@ class Api:
         conn = db.connect()
         try:
             return {"holdings": db.get_holdings(conn),
-                    "evals": db.latest_holding_evals(conn)}
+                    "evals": db.latest_holding_evals(conn),
+                    "watch": {r["ticker"]: r["flags"]
+                              for r in db.holdings_watch(conn)},
+                    "earnings": db.earnings_dates(conn)}
         finally:
             conn.close()
 

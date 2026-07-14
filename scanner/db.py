@@ -151,6 +151,16 @@ CREATE TABLE IF NOT EXISTS holding_evals (
     catalysts TEXT DEFAULT '[]',
     model TEXT, prompt_ver TEXT   -- judgment provenance
 );
+CREATE TABLE IF NOT EXISTS earnings_dates (
+    ticker TEXT PRIMARY KEY,           -- next scheduled report (absolute date;
+    report_date TEXT NOT NULL,         --  UIs compute "in Nd" at view time)
+    fetched_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS holdings_watch (
+    ticker TEXT PRIMARY KEY,           -- deterministic early-warning flags,
+    flags TEXT DEFAULT '[]',           --  replaced wholesale each sweep
+    checked_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS channel_events (
     id INTEGER PRIMARY KEY,       -- append-only: every channel firing, even refreshes
     run_id INTEGER,               -- the sweep/judgment that logged it
@@ -715,6 +725,39 @@ def mark_pending_judged(conn, ids: list[int], run_id: int):
         f"UPDATE pending_candidates SET status='judged', judged_run_id=? "
         f"WHERE status='pending' AND ticker IN ({tph})", [run_id, *tickers])
     conn.commit()
+
+
+def save_earnings_dates(conn, dates: dict[str, str]):
+    now = datetime.now(timezone.utc).isoformat()
+    conn.executemany(
+        "INSERT OR REPLACE INTO earnings_dates (ticker, report_date, fetched_at) "
+        "VALUES (?,?,?)",
+        [(t.upper(), d, now) for t, d in dates.items()])
+    conn.commit()
+
+
+def earnings_dates(conn) -> dict[str, str]:
+    """ticker -> next scheduled report date (past dates dropped)."""
+    return {r["ticker"]: r["report_date"] for r in conn.execute(
+        "SELECT ticker, report_date FROM earnings_dates "
+        "WHERE report_date >= date('now')")}
+
+
+def save_holdings_watch(conn, rows: list[dict]):
+    """Replace the early-warning state (it's a snapshot, not a history)."""
+    now = datetime.now(timezone.utc).isoformat()
+    conn.execute("DELETE FROM holdings_watch")
+    conn.executemany(
+        "INSERT INTO holdings_watch (ticker, flags, checked_at) VALUES (?,?,?)",
+        [(r["ticker"].upper(), json.dumps(r["flags"]), now) for r in rows])
+    conn.commit()
+
+
+def holdings_watch(conn) -> list[dict]:
+    return [{"ticker": r["ticker"], "flags": json.loads(r["flags"] or "[]"),
+             "checked_at": r["checked_at"]}
+            for r in conn.execute(
+                "SELECT * FROM holdings_watch ORDER BY ticker")]
 
 
 def ticker_events(conn, ticker: str) -> list[dict]:

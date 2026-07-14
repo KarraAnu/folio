@@ -177,6 +177,20 @@ def _run(cfg, conn, progress, run_id, stage, cancel) -> int:
     candidates = [_to_candidate(p, names) for p in picked]
 
     stage("numbers")
+    # confirmed report dates: real event risk the judge shouldn't have to
+    # discover via tool calls (media picks may not be covered by the sweep)
+    try:
+        from .sources import fmp
+        edates = fmp.fetch_earnings_next(days=21)
+        fresh = {c["ticker"]: edates[c["ticker"]]
+                 for c in candidates if c["ticker"] in edates}
+        if fresh:
+            db.save_earnings_dates(conn, fresh)
+        for c in candidates:
+            if c["ticker"] in fresh:
+                c["next_earnings"] = fresh[c["ticker"]]
+    except Exception:
+        pass  # judgment proceeds; the judge can still drill down itself
     candidates = enrich(candidates, cfg)
     from .numbers import deep_scorecards, scorecard_summary, theme_peers
     scorecards = deep_scorecards([c["ticker"] for c in candidates], cfg)

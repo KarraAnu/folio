@@ -290,6 +290,16 @@ function chBadge(ch) {
   ch = ch || "media";
   return `<span class="ch ch-${esc(ch)}">${esc(ch)}</span>`;
 }
+// absolute report date -> live countdown (stored dates stay correct however
+// stale the last run is; the viewer's clock does the math)
+function earnBadge(t) {
+  const d = (DATA.earnings || {})[t];
+  if (!d) return "";
+  const days = Math.round((Date.parse(d) - Date.now()) / 864e5);
+  if (days < 0) return "";
+  const when = days === 0 ? "today" : days === 1 ? "tmrw" : `${days}d`;
+  return ` <span class="${days <= 3 ? "flag" : "sub"}" title="scheduled earnings ${d}">📅${when}</span>`;
+}
 // how much of the thesis the market already paid for (judge's committed call)
 function piBadge(pi) {
   if (!pi) return "—";
@@ -417,7 +427,7 @@ function renderCands() {
   }
   document.querySelector("#cands tbody").innerHTML = rows.map(c => `
     <tr>
-      <td>${tickerCell(c.ticker)}${(DATA.watchlist || []).some(w => w.ticker === c.ticker) ? " ⭐" : ""}
+      <td>${tickerCell(c.ticker)}${(DATA.watchlist || []).some(w => w.ticker === c.ticker) ? " ⭐" : ""}${earnBadge(c.ticker)}
         ${c.theme_status === "escalating" ? ' <span class="flag">escalating</span>'
           : c.is_new ? ' <span class="new">new</span>' : ''}</td>
       <td>${chBadge(c.channel)}</td>
@@ -501,7 +511,7 @@ function renderPending() {
     const arrow = p.trend == null ? "" : p.trend > 0.5 ? " ↑" : p.trend < -0.5 ? " ↓" : "";
     const fires = p.fires ? `×${p.fires}${arrow}` : "";
     return `<tr>
-      <td>${tickerCell(p.ticker)}</td>
+      <td>${tickerCell(p.ticker)}${earnBadge(p.ticker)}</td>
       <td>${chBadge(p.channel)}</td>
       <td class="thesis">${esc(p.why || "")}</td>
       <td class="score">${p.det_score ?? "—"}</td>
@@ -572,7 +582,7 @@ function appendLog(line) {              // called from Python during a scan
 
 // ---- stage progress strip ----
 const SCAN_STAGES = ["sources","signals","shortlist","content","extract","merge","numbers","vet","report"];
-const SWEEP_STAGES = ["universe","media","pead","insider","revisions","screen","pool"];
+const SWEEP_STAGES = ["universe","media","pead","insider","revisions","screen","watch","pool"];
 const JUDGE_STAGES = ["media","select","numbers","vet","report"];
 const HOLD_STAGES = ["news","vet"];
 const INS_STAGES = ["fetch","rank","vet"];
@@ -738,8 +748,16 @@ function renderHoldings() {
     const e = HOLD.evals[h.ticker];
     const badge = e && ACTION[e.action]
       ? `<b style="color:${ACTION[e.action][1]}">${ACTION[e.action][0]}</b>` : "—";
+    const ed = (HOLD.earnings || {})[h.ticker];
+    const edDays = ed ? Math.round((Date.parse(ed) - Date.now()) / 864e5) : null;
+    const earn = ed && edDays >= 0
+      ? ` <span class="${edDays <= 3 ? "flag" : "sub"}" title="scheduled earnings ${ed}">📅${
+          edDays === 0 ? "today" : edDays + "d"}</span>` : "";
+    const warns = (HOLD.watch || {})[h.ticker];
+    const warnHtml = warns && warns.length
+      ? `<div class="flag" style="font-size:12px">⚠ ${warns.map(esc).join(" · ")}</div>` : "";
     return `<tr>
-      <td>${tickerCell(h.ticker)}</td>
+      <td>${tickerCell(h.ticker)}${earn}${warnHtml}</td>
       <td>${h.qty}</td><td>${h.cost_basis ?? ""}</td>
       <td>${badge}</td>
       <td class="score">${e && e.score != null ? e.score : ""}</td>
@@ -920,6 +938,7 @@ def build_data(conn) -> dict:
         "pending": pending,
         "channel_perf": channel_perf,
         "llm_stats": llm_stats,
+        "earnings": _db.earnings_dates(conn),
         "watchlist": watchlist,
         "generated": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
     }

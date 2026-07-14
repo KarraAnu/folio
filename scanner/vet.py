@@ -66,6 +66,11 @@ scan, with its key numbers AS OF THAT DATE. Use it for continuity, never as data
 - Treat the new score as a REVISION: if it moves more than ~1 point from the prior
   score, the note must name what changed to justify the move. Do not drift for free.
 
+Some candidates carry "next_earnings" — a CONFIRMED upcoming report date. Treat it as
+event risk to weigh explicitly, not a reason to abstain: say whether the thesis wants
+the print (estimates too low, beat likely) or fears it (expectations already stretched),
+and let that tilt the score and p_beat rather than hedging in prose.
+
 The theme_status is a real signal the tools cannot see, so factor it into the judgment:
 "escalating" means the idea has recurred across scans AND is accelerating (sustained,
 building demand — a point in the bull's favor); "recurring" means it keeps reappearing
@@ -201,6 +206,9 @@ def vet_candidates(candidates: list[dict], cfg: dict, progress=print,
             # cross-channel activity: attention = crowding caution, insider/
             # congress buys = corroboration (see prompt guidance)
             "ticker_signals": c.get("signals", []),
+            # confirmed upcoming report date (event risk — see prompt)
+            **({"next_earnings": c["next_earnings"]}
+               if c.get("next_earnings") else {}),
             # the judge's own latest verdict on this ticker (continuity, not data)
             **({"prior_judgment": prior[c["ticker"]]}
                if c["ticker"] in prior else {}),
