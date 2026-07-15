@@ -579,6 +579,7 @@ def leaderboard(conn) -> list[dict]:
     we first discovered it" — and fill in as backtest horizons mature."""
     rows = conn.execute(
         """SELECT c.ticker, c.run_id, c.vet_score, c.vet_verdict, c.composite,
+                  c.vet_priced_in, c.vet_p_beat,
                   c.flag_date, c.ret_2w, c.ret_1m, c.ret_3m, c.channel,
                   t.name AS theme, r.started_at
            FROM candidates c JOIN themes t ON t.id = c.theme_id
@@ -592,17 +593,31 @@ def leaderboard(conn) -> list[dict]:
                 "first_seen": (r["flag_date"] or r["started_at"] or "")[:10],
                 "ret_2w": r["ret_2w"], "ret_1m": r["ret_1m"], "ret_3m": r["ret_3m"],
                 "run_ids": set(), "trajectory": [], "best_score": None,
+                "channels": [],
             }
         d["run_ids"].add(r["run_id"])
+        ch = r["channel"] or "media"
+        if ch not in d["channels"]:
+            d["channels"].append(ch)
         if r["vet_score"] is not None:
             d["trajectory"].append(r["vet_score"])
             d["best_score"] = max(d["best_score"] or 0, r["vet_score"])
-        d["latest_score"] = r["vet_score"]
-        d["latest_verdict"] = r["vet_verdict"]
+            # judged facts stick to the LATEST JUDGED row (an unjudged later
+            # appearance must not blank out the standing verdict)
+            d["latest_score"] = r["vet_score"]
+            d["latest_verdict"] = r["vet_verdict"]
+            d["latest_priced_in"] = r["vet_priced_in"]
+            d["latest_p_beat"] = r["vet_p_beat"]
+            d["last_judged"] = (r["started_at"] or "")[:10]
+        d.setdefault("latest_score", None)
+        d.setdefault("latest_verdict", None)
+        d.setdefault("latest_priced_in", None)
+        d.setdefault("latest_p_beat", None)
+        d.setdefault("last_judged", None)
         d["latest_composite"] = r["composite"]
         d["latest_theme"] = r["theme"]
         d["latest_date"] = (r["started_at"] or "")[:10]
-        d["latest_channel"] = r["channel"] or "media"
+        d["latest_channel"] = ch
     out = []
     for d in by.values():
         d["times_seen"] = len(d.pop("run_ids"))
@@ -711,12 +726,18 @@ def get_pending(conn) -> list[dict]:
     return out
 
 
-def mark_pending_judged(conn, ids: list[int], run_id: int):
-    if not ids:
+def mark_pending_judged(conn, ids: list[int], run_id: int,
+                        tickers: list[str] = ()):
+    """Mark pool rows judged — by selected row id and/or by ticker (manual
+    judgments carry no pending id but still settle the name)."""
+    tickers = [t.upper() for t in tickers]
+    if ids:
+        ph = ",".join("?" * len(ids))
+        tickers += [r["ticker"] for r in conn.execute(
+            f"SELECT DISTINCT ticker FROM pending_candidates WHERE id IN ({ph})",
+            ids)]
+    if not tickers:
         return
-    ph = ",".join("?" * len(ids))
-    tickers = [r["ticker"] for r in conn.execute(
-        f"SELECT DISTINCT ticker FROM pending_candidates WHERE id IN ({ph})", ids)]
     # a judged ticker is judged in EVERY channel: sibling pending rows for the
     # same name must not re-trigger a duplicate judgment before the re-open
     # window (they'd double-spend quota and double-count channel cohorts)

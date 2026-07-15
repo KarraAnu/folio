@@ -37,11 +37,16 @@ def sweep():
 
 
 @main.command()
-def judge():
-    """Judge the pending pool: media extraction + selection + battery + bull/bear/judge."""
+@click.argument("tickers", nargs=-1)
+def judge(tickers):
+    """Judge the pending pool — or judge TICKERS directly (channel=manual).
+
+    e.g. `scanner judge` (pool) or `scanner judge MU PLTR` (your own names)."""
     from .judgment import run_judgment
 
-    run_judgment(load_config(), db.connect(), progress=_echo_progress)
+    run_judgment(load_config(), db.connect(), progress=_echo_progress,
+                 tickers=[t for arg in tickers for t in arg.replace(",", " ").split()]
+                 or None)
 
 
 @main.command()

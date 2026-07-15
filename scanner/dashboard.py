@@ -30,6 +30,7 @@ TEMPLATE = """<!DOCTYPE html>
     .ch-screen { background:#E6F1FB; color:#0C447C; }
     .ch-insider { background:#FAECE7; color:#712B13; }
     .ch-media { background:#FBEAF0; color:#72243E; }
+    .ch-manual { background:#F0F0F0; color:#374151; }
   }
   body { background:var(--bg); color:var(--text); font:14px/1.5 -apple-system,
          "Segoe UI", sans-serif; margin:0; padding:0 32px 32px; }
@@ -112,6 +113,7 @@ TEMPLATE = """<!DOCTYPE html>
   .ch-screen { background:#0C447C; color:#B5D4F4; }
   .ch-insider { background:#712B13; color:#F5C4B3; }
   .ch-media { background:#72243E; color:#F4C0D1; }
+  .ch-manual { background:#374151; color:#D1D5DB; }
   .dj.supported { border-color:var(--green); }
   .dj.mixed { border-color:var(--amber); }
   .dj.contradicted { border-color:var(--red); }
@@ -123,6 +125,9 @@ TEMPLATE = """<!DOCTYPE html>
     <h1>Media Stock Scanner</h1>
     <button id="judgebtn" onclick="judgePending()">Judge pending</button>
     <button id="sweepbtn" class="ghost" onclick="sweepNow()">Sweep now</button>
+    <input id="manual-tickers" placeholder="MU, PLTR…" size="14"
+           title="Judge these tickers directly (channel=manual) — spends Claude quota">
+    <button class="ghost" onclick="judgeManual()">Analyze</button>
     <button id="abortbtn" class="danger" style="display:none" onclick="abortRun()">Abort</button>
     <button class="ghost" onclick="refresh()">Refresh</button>
     <span class="sub" id="runinfo"></span>
@@ -190,17 +195,23 @@ TEMPLATE = """<!DOCTYPE html>
 </div>
 
 <div id="tab-leaderboard" style="display:none">
-  <p class="sub" style="margin:14px 0 10px">Every ticker ever flagged, ranked by the judge's
-    latest conviction. Scores from runs older than a week are dimmed (judged under older
-    data — re-appears refresh them). Returns are measured from FIRST discovery and fill in
-    as the 2w/1m/3m horizons mature.</p>
+  <p class="sub" style="margin:14px 0 10px">Every ticker ever judged, compared head-to-head on
+    the latest standing verdict — the run tabs are the conveyor belt, this is where names
+    accumulate. Stale scores (>1wk) are dimmed. Returns measure from FIRST discovery as the
+    2w/1m/3m horizons mature.</p>
+  <div style="margin:0 0 10px">
+    <label class="sub"><input type="checkbox" id="lb-recent" onchange="renderLeaderboard()">
+      only judged in the last 21 days</label>
+  </div>
   <div id="chperf" style="display:none;margin:0 0 12px"></div>
   <table id="lb">
     <thead><tr>
       <th data-lk="ticker">Ticker</th>
-      <th data-lk="latest_channel" title="Channel of the latest appearance">Channel</th>
+      <th data-lk="latest_channel" title="Channels that surfaced it (latest first)">Channel</th>
       <th data-lk="latest" title="Judge's latest conviction (date judged)">Latest&nbsp;judge</th>
       <th data-lk="verdict">Verdict</th>
+      <th data-lk="priced_in" title="Judge's latest call: how much the market already paid for the thesis">Priced&nbsp;in</th>
+      <th data-lk="p_beat" title="Judge's latest P(beats SPY over 3m)">P(beat)</th>
       <th data-lk="best" title="Best judge score ever">Best</th>
       <th data-lk="seen" title="Distinct runs this ticker was flagged in">Seen</th>
       <th title="Judge score across runs, oldest to newest">Trajectory</th>
@@ -469,6 +480,8 @@ function lbVal(d, k) {
   if (k === "best") return d.best_score ?? -1;
   if (k === "seen") return d.times_seen;
   if (k === "verdict") return VERDICT_RANK[d.latest_verdict] ?? 0;
+  if (k === "priced_in") return {low: 3, partial: 2, high: 1}[d.latest_priced_in] ?? 0;
+  if (k === "p_beat") return d.latest_p_beat ?? -1;
   return d[k] ?? (k === "ticker" ? "" : -999);
 }
 function fmtRet(v) {
@@ -477,25 +490,32 @@ function fmtRet(v) {
   return `<span class="${cls}">${v > 0 ? "+" : ""}${v.toFixed(1)}%</span>`;
 }
 function renderLeaderboard() {
-  const rows = (DATA.leaderboard || []).slice();
+  let rows = (DATA.leaderboard || []).slice();
+  if (document.getElementById("lb-recent")?.checked) {
+    const cutoff = new Date(Date.now() - 21 * 864e5).toISOString().slice(0, 10);
+    rows = rows.filter(d => (d.last_judged || "") >= cutoff);
+  }
   rows.sort((a,b) => { const x = lbVal(a,lbKey), y = lbVal(b,lbKey);
     return (x > y ? 1 : x < y ? -1 : 0) * lbDir; });
   const weekAgo = new Date(Date.now() - 7 * 864e5).toISOString().slice(0, 10);
   document.querySelector("#lb tbody").innerHTML = rows.length ? rows.map(d => {
-    const stale = (d.latest_date || "") < weekAgo;
+    const stale = (d.last_judged || d.latest_date || "") < weekAgo;
+    const chs = (d.channels || [d.latest_channel]).slice().reverse();
     return `<tr>
-      <td>${tickerCell(d.ticker)}${(DATA.watchlist || []).some(w => w.ticker === d.ticker) ? " ⭐" : ""}</td>
-      <td>${chBadge(d.latest_channel)}</td>
+      <td>${tickerCell(d.ticker)}${(DATA.watchlist || []).some(w => w.ticker === d.ticker) ? " ⭐" : ""}${earnBadge(d.ticker)}</td>
+      <td>${chs.map(chBadge).join(" ")}</td>
       <td class="score" ${stale ? 'style="opacity:.45" title="judged over a week ago"' : ""}>
-        ${d.latest_score ?? "—"} <span class="sub">${esc(d.latest_date || "")}</span></td>
+        ${d.latest_score ?? "—"} <span class="sub">${esc(d.last_judged || d.latest_date || "")}</span></td>
       <td>${d.latest_verdict ? (VERDICT_BADGE[d.latest_verdict] + " " + d.latest_verdict) : "—"}</td>
+      <td>${piBadge(d.latest_priced_in)}</td>
+      <td>${d.latest_p_beat != null ? Math.round(d.latest_p_beat * 100) + "%" : "—"}</td>
       <td>${d.best_score ?? "—"}</td>
       <td>${d.times_seen}</td>
       <td class="sub">${(d.trajectory || []).join(" → ") || "—"}</td>
       <td>${fmtRet(d.ret_2w)}</td><td>${fmtRet(d.ret_1m)}</td><td>${fmtRet(d.ret_3m)}</td>
       <td class="thesis">${esc(d.latest_theme || "")}</td>
     </tr>`;
-  }).join("") : '<tr><td colspan="11" class="empty">nothing discovered yet — run a sweep</td></tr>';
+  }).join("") : '<tr><td colspan="13" class="empty">nothing judged yet — run a sweep, then judge</td></tr>';
 }
 document.querySelectorAll("#lb th[data-lk]").forEach(th =>
   th.addEventListener("click", () => {
@@ -649,6 +669,15 @@ async function judgePending() {
   setRunning(true); logEl.textContent = ""; logwrap.style.display = "block";
   startProgress(JUDGE_STAGES); setStage("media");
   try { await pywebview.api.run_judgment(); }
+  catch (e) { appendLog("error: " + e); setRunning(false); stopProgress(); }
+}
+async function judgeManual() {
+  if (!window.pywebview) { alert("Judging runs in the desktop app (uv run scanner app)."); return; }
+  const raw = document.getElementById("manual-tickers").value.trim();
+  if (!raw) { alert("Enter one or more tickers first."); return; }
+  setRunning(true); logEl.textContent = ""; logwrap.style.display = "block";
+  startProgress(JUDGE_STAGES.filter(s => s !== "media")); setStage("select");
+  try { await pywebview.api.run_judgment(raw); }
   catch (e) { appendLog("error: " + e); setRunning(false); stopProgress(); }
 }
 function judgeDone(ok) {

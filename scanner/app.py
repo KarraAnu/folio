@@ -173,7 +173,10 @@ class Api:
     def run_sweep(self):
         return self._start(self._sweep_worker)
 
-    def run_judgment(self):
+    def run_judgment(self, tickers=None):
+        if isinstance(tickers, str):
+            tickers = tickers.replace(",", " ").split()
+        self._manual_tickers = tickers or None
         return self._start(self._judge_worker)
 
     def _start(self, worker):
@@ -207,7 +210,9 @@ class Api:
         conn = db.connect()
         try:
             ok = run_judgment(load_config(), conn, progress=self._push,
-                              cancel=self._cancel) is not None
+                              cancel=self._cancel,
+                              tickers=getattr(self, "_manual_tickers", None)
+                              ) is not None
         except Exception as e:  # noqa: BLE001
             self._push(f"judgment error: {e}")
             ok = False
@@ -215,6 +220,7 @@ class Api:
             conn.close()
             self._running = False
             self._cancel = None
+            self._manual_tickers = None
             if self._window:
                 self._window.evaluate_js(f"judgeDone({json.dumps(ok)})")
 

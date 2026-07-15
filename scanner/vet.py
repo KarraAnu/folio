@@ -56,6 +56,9 @@ risk in the bear case:
   yours to verify with tools
 - insider: smart money bought — follow only if the numbers make the case standalone
 - media: narrative-sourced — crowding is the main risk; the signals show it
+- manual: the user asked for this name directly — there is NO discovery signal and no
+  thesis to lean on; judge the standalone case from the battery alone, and be at least
+  as skeptical as usual (the user may be anchored on the name)
 
 Some candidates carry "prior_judgment" — YOUR OWN verdict on this ticker from an earlier
 scan, with its key numbers AS OF THAT DATE. Use it for continuity, never as data:

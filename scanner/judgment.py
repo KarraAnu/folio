@@ -19,11 +19,15 @@ CHANNEL_THEME = {
     "revisions": "Analyst estimate-revision momentum",
     "screen": "Momentum + quality factor screen",
     "insider": "Insider / congress buying",
+    "manual": "Manual analysis request",
 }
 
 
 def run_judgment(cfg: dict, conn, progress: Callable[[str], None] = print,
-                 cancel: CancelToken | None = None) -> int | None:
+                 cancel: CancelToken | None = None,
+                 tickers: list[str] | None = None) -> int | None:
+    """Judge the pool's best — or, when `tickers` is given, judge exactly those
+    (channel='manual': no media extract, no selection, no pool marking)."""
     run_id = db.start_run(conn, kind="judgment")
 
     def stage(name: str):
@@ -35,7 +39,7 @@ def run_judgment(cfg: dict, conn, progress: Callable[[str], None] = print,
     from . import llmlog
     llmlog.set_run(run_id)
     try:
-        return _run(cfg, conn, progress, run_id, stage, cancel)
+        return _run(cfg, conn, progress, run_id, stage, cancel, tickers)
     except ScanAborted:
         db.set_run_status(conn, run_id, status="aborted")
         progress("judgment aborted — pool unchanged")
@@ -152,29 +156,53 @@ def _to_candidate(p: dict, universe_names: dict[str, str]) -> dict:
     return c
 
 
-def _run(cfg, conn, progress, run_id, stage, cancel) -> int:
+def _run(cfg, conn, progress, run_id, stage, cancel,
+         tickers: list[str] | None = None) -> int:
     from .enrich import enrich
     from .report import render, write_report
 
-    stage("media")
-    n_media = _media_extract(cfg, conn, progress, run_id, cancel)
-    progress(f"media: {n_media} new media candidates in the pool")
-
-    stage("select")
-    pending = db.get_pending(conn)
-    if not pending:
-        progress("nothing pending — run a sweep first")
-        db.finish_run(conn, run_id, 0, 0, 0)
-        return run_id
     names = {r["ticker"]: r["name"]
              for r in conn.execute("SELECT ticker, name FROM universe")}
-    picked = _select(pending, cfg)
-    by_ch: dict[str, int] = {}
-    for p in picked:
-        by_ch[p["channel"]] = by_ch.get(p["channel"], 0) + 1
-    progress(f"selected {len(picked)}/{len(pending)} pending: "
-             + ", ".join(f"{k} {v}" for k, v in sorted(by_ch.items())))
-    candidates = [_to_candidate(p, names) for p in picked]
+
+    if tickers:
+        stage("select")
+        seen: set[str] = set()
+        wanted = []
+        for t in tickers:
+            t = t.strip().upper()
+            if t and t not in seen:
+                seen.add(t)
+                wanted.append(t)
+        progress(f"manual analysis: {', '.join(wanted)}")
+        candidates = [{
+            "ticker": t,
+            "company": names.get(t, ""),
+            "theme": CHANNEL_THEME["manual"],
+            "thesis": "User-requested analysis — no discovery signal; "
+                      "judge the standalone case.",
+            "theme_status": "new",
+            "role": "",
+            "evidence_urls": [],
+            "channel": "manual",
+        } for t in wanted]
+    else:
+        stage("media")
+        n_media = _media_extract(cfg, conn, progress, run_id, cancel)
+        progress(f"media: {n_media} new media candidates in the pool")
+
+        stage("select")
+        pending = db.get_pending(conn)
+        if not pending:
+            progress("nothing pending — run a sweep first")
+            db.finish_run(conn, run_id, 0, 0, 0)
+            return run_id
+        picked = _select(pending, cfg)
+        by_ch: dict[str, int] = {}
+        for p in picked:
+            by_ch[p["channel"]] = by_ch.get(p["channel"], 0) + 1
+        progress(f"selected {len(picked)}/{len(pending)} pending: "
+                 + ", ".join(f"{k} {v}" for k, v in sorted(by_ch.items())))
+        candidates = [_to_candidate(p, names) for p in picked]
 
     stage("numbers")
     # confirmed report dates: real event risk the judge shouldn't have to
@@ -233,7 +261,9 @@ def _run(cfg, conn, progress, run_id, stage, cancel) -> int:
     recurring = db.prior_tickers(conn, run_id)
     db.save_results(conn, run_id, candidates)
     db.mark_pending_judged(conn, [c["_pending_id"] for c in candidates
-                                  if c.get("_pending_id")], run_id)
+                                  if c.get("_pending_id")], run_id,
+                           tickers=[c["ticker"] for c in candidates
+                                    if c.get("vet_verdict")])
     db.finish_run(conn, run_id, len(pending), len(picked), len(candidates))
     stats = {"item_count": len(pending), "new_item_count": len(picked),
              "shortlist_count": len(candidates)}

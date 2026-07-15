@@ -54,6 +54,37 @@ def test_leaderboard_aggregates(tmp_path, monkeypatch):
     assert order.index("MU") < order.index("SOLO")
 
 
+def test_leaderboard_standing_verdict_survives_unjudged_appearance(tmp_path, monkeypatch):
+    """Ticker-first view: a later unjudged appearance must not blank the
+    standing judgment (the leaderboard is the comparison surface now)."""
+    conn = _conn(tmp_path, monkeypatch)
+    r1, r2 = sdb.start_run(conn), sdb.start_run(conn)
+    sdb.save_results(conn, r1, [{
+        "ticker": "MU", "theme": "t", "thesis": "th", "composite": 5.0,
+        "vet_verdict": "supported", "vet_score": 7.0, "vet_priced_in": "low",
+        "vet_p_beat": 0.58, "channel": "revisions"}])
+    sdb.save_results(conn, r2, [{  # re-surfaced, vet didn't run
+        "ticker": "MU", "theme": "t2", "thesis": "th", "composite": 6.0,
+        "channel": "screen"}])
+    mu = {d["ticker"]: d for d in sdb.leaderboard(conn)}["MU"]
+    assert mu["latest_score"] == 7.0 and mu["latest_verdict"] == "supported"
+    assert mu["latest_priced_in"] == "low" and mu["latest_p_beat"] == 0.58
+    assert mu["last_judged"]                       # date of r1, not r2
+    assert mu["channels"] == ["revisions", "screen"]  # both discovery paths kept
+
+
+def test_mark_pending_judged_by_ticker(tmp_path, monkeypatch):
+    """Manual judgments carry no pending id but still settle pool rows."""
+    conn = _conn(tmp_path, monkeypatch)
+    sdb.upsert_pending(conn, [{"ticker": "HPE", "channel": "revisions",
+                               "det_score": 9.0}])
+    sdb.mark_pending_judged(conn, [], run_id=7, tickers=["hpe"])
+    assert sdb.get_pending(conn) == []
+    row = conn.execute("SELECT status, judged_run_id FROM pending_candidates "
+                       "WHERE ticker='HPE'").fetchone()
+    assert row["status"] == "judged" and row["judged_run_id"] == 7
+
+
 def test_dossier_assembles_cross_run_view(tmp_path, monkeypatch):
     from scanner.dossier import build_dossier
     conn = _conn(tmp_path, monkeypatch)
