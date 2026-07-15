@@ -208,6 +208,38 @@ def test_channel_persists_and_cohorts(tmp_path, monkeypatch):
     assert perf["media"]["n_1m"] == 0
 
 
+def test_manual_judgment_end_to_end(tmp_path, monkeypatch):
+    """`judge TICKERS` runs the whole pass with no pool involved — regression
+    for the crash where pending/picked were referenced but never bound."""
+    import scanner.judgment as J
+    conn = _conn(tmp_path, monkeypatch)
+
+    # stub the expensive externals; keep real db writes
+    monkeypatch.setattr("scanner.enrich.enrich", lambda cands, cfg: cands)
+    monkeypatch.setattr("scanner.numbers.deep_scorecards", lambda tickers, cfg: {})
+    monkeypatch.setattr("scanner.numbers.scorecard_summary", lambda row: [])
+    monkeypatch.setattr("scanner.numbers.theme_peers", lambda kw, flagged, cfg: [])
+    monkeypatch.setattr("scanner.sources.fmp.fetch_earnings_next", lambda days=21: {})
+    monkeypatch.setattr("scanner.report.write_report", lambda md, run_id: "report.md")
+    monkeypatch.setattr("scanner.dashboard.write_dashboard", lambda conn: "dash.html")
+    monkeypatch.setattr("scanner.digest.maybe_email_scan",
+                        lambda conn, run_id, cfg, progress: False)
+
+    def fake_vet(cands, cfg, progress=print, cancel=None, prior=None):
+        for c in cands:
+            c["vet_verdict"] = "mixed"
+            c["vet_score"] = 5.5
+        return "ok: verdicts for 1/1"
+
+    monkeypatch.setattr("scanner.vet.vet_candidates", fake_vet)
+
+    run_id = J.run_judgment({}, conn, progress=lambda *_: None, tickers=["csco"])
+    assert run_id is not None
+    saved = {c["ticker"]: c for c in sdb.candidates_for_run(conn, run_id)}
+    assert saved["CSCO"]["channel"] == "manual"
+    assert saved["CSCO"]["vet_verdict"] == "mixed"
+
+
 def test_run_kinds_and_items_since(tmp_path, monkeypatch):
     conn = _conn(tmp_path, monkeypatch)
     s1 = sdb.start_run(conn, kind="sweep")

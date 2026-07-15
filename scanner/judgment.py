@@ -163,6 +163,9 @@ def _run(cfg, conn, progress, run_id, stage, cancel,
 
     names = {r["ticker"]: r["name"]
              for r in conn.execute("SELECT ticker, name FROM universe")}
+    # both stay empty for a manual run (no pool, no selection involved)
+    pending: list[dict] = []
+    picked: list[dict] = []
 
     if tickers:
         stage("select")
