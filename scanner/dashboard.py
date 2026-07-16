@@ -647,16 +647,41 @@ async function abortRun() {
   try { await pywebview.api.abort(); } catch (e) { appendLog("abort error: " + e); }
 }
 
+let watchdog = null;
 function setRunning(b) {
   judgebtn.disabled = b; sweepbtn.disabled = b;
   if (b) { judgebtn.textContent = "Working…"; sweepbtn.textContent = "Working…"; }
   else { sweepbtn.textContent = "Sweep now"; }
+  // a sub-second run can finish before its *Done callback is deliverable —
+  // poll the backend so a lost signal can never strand the buttons
+  if (b && !watchdog) {
+    watchdog = setInterval(async () => {
+      try {
+        const r = await pywebview.api.is_running();
+        if (!r.running) {
+          appendLog("— run finished —");
+          setRunning(false); stopProgress(); refresh();
+        }
+      } catch (e) { /* bridge not ready; keep polling */ }
+    }, 3000);
+  }
+  if (!b && watchdog) { clearInterval(watchdog); watchdog = null; }
+}
+// a start call that came back {started:false} means another run owns the
+// worker — reset the UI instead of waiting for a *Done that will never come
+function startRejected(r) {
+  if (r && r.started === false) {
+    appendLog("not started: " + (r.reason || "another run is active"));
+    setRunning(false); stopProgress();
+    return true;
+  }
+  return false;
 }
 async function sweepNow() {
   if (!window.pywebview) { alert("Sweeps run in the desktop app (uv run scanner app)."); return; }
   setRunning(true); logEl.textContent = ""; logwrap.style.display = "block";
   startProgress(SWEEP_STAGES); setStage("universe");
-  try { await pywebview.api.run_sweep(); }
+  try { startRejected(await pywebview.api.run_sweep()); }
   catch (e) { appendLog("error: " + e); setRunning(false); stopProgress(); }
 }
 function sweepDone(ok) {
@@ -668,7 +693,7 @@ async function judgePending() {
   if (!window.pywebview) { alert("Judging runs in the desktop app (uv run scanner app)."); return; }
   setRunning(true); logEl.textContent = ""; logwrap.style.display = "block";
   startProgress(JUDGE_STAGES); setStage("media");
-  try { await pywebview.api.run_judgment(); }
+  try { startRejected(await pywebview.api.run_judgment()); }
   catch (e) { appendLog("error: " + e); setRunning(false); stopProgress(); }
 }
 async function judgeManual() {
@@ -677,7 +702,7 @@ async function judgeManual() {
   if (!raw) { alert("Enter one or more tickers first."); return; }
   setRunning(true); logEl.textContent = ""; logwrap.style.display = "block";
   startProgress(JUDGE_STAGES.filter(s => s !== "media")); setStage("select");
-  try { await pywebview.api.run_judgment(raw); }
+  try { startRejected(await pywebview.api.run_judgment(raw)); }
   catch (e) { appendLog("error: " + e); setRunning(false); stopProgress(); }
 }
 function judgeDone(ok) {
