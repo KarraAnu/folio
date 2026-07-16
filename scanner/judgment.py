@@ -177,17 +177,28 @@ def _run(cfg, conn, progress, run_id, stage, cancel,
                 seen.add(t)
                 wanted.append(t)
         progress(f"manual analysis: {', '.join(wanted)}")
-        candidates = [{
-            "ticker": t,
-            "company": names.get(t, ""),
-            "theme": CHANNEL_THEME["manual"],
-            "thesis": "User-requested analysis — no discovery signal; "
-                      "judge the standalone case.",
-            "theme_status": "new",
-            "role": "",
-            "evidence_urls": [],
-            "channel": "manual",
-        } for t in wanted]
+        # a manually judged name that's already pooled inherits its discovery
+        # context (why/channel) — the judge should see WHY it was queued
+        pooled: dict[str, dict] = {}
+        for p in db.get_pending(conn):  # det_score DESC -> keep the best row
+            if p["ticker"] in set(wanted):
+                pooled.setdefault(p["ticker"], p)
+        candidates = []
+        for t in wanted:
+            if t in pooled:
+                candidates.append(_to_candidate(pooled[t], names))
+            else:
+                candidates.append({
+                    "ticker": t,
+                    "company": names.get(t, ""),
+                    "theme": CHANNEL_THEME["manual"],
+                    "thesis": "User-requested analysis — no discovery signal; "
+                              "judge the standalone case.",
+                    "theme_status": "new",
+                    "role": "",
+                    "evidence_urls": [],
+                    "channel": "manual",
+                })
     else:
         stage("media")
         n_media = _media_extract(cfg, conn, progress, run_id, cancel)

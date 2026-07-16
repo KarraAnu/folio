@@ -233,11 +233,19 @@ def test_manual_judgment_end_to_end(tmp_path, monkeypatch):
 
     monkeypatch.setattr("scanner.vet.vet_candidates", fake_vet)
 
-    run_id = J.run_judgment({}, conn, progress=lambda *_: None, tickers=["csco"])
+    # DROP is already pooled with drop context; CSCO is a cold manual name
+    sdb.upsert_pending(conn, [{"ticker": "DROP", "channel": "manual",
+                               "det_score": 6.2,
+                               "why": "dropped -6.2% today in the AI-infra selloff"}])
+    run_id = J.run_judgment({}, conn, progress=lambda *_: None,
+                            tickers=["csco", "drop"])
     assert run_id is not None
     saved = {c["ticker"]: c for c in sdb.candidates_for_run(conn, run_id)}
     assert saved["CSCO"]["channel"] == "manual"
     assert saved["CSCO"]["vet_verdict"] == "mixed"
+    # pooled context inherited: thesis is the queue's why, and the row settles
+    assert "AI-infra selloff" in saved["DROP"]["thesis"]
+    assert sdb.get_pending(conn) == []
 
 
 def test_run_kinds_and_items_since(tmp_path, monkeypatch):

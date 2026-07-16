@@ -265,6 +265,10 @@ def _migrate_add_columns(conn: sqlite3.Connection):
     # v6.1: judge commits to how much the market already paid for the thesis
     if "vet_priced_in" not in cols:
         conn.execute("ALTER TABLE candidates ADD COLUMN vet_priced_in TEXT")
+    # v6.2: per-candidate thesis — theme rows are shared per NAME, so channel
+    # candidates were all showing the first one's why-line on re-read
+    if "thesis" not in cols:
+        conn.execute("ALTER TABLE candidates ADD COLUMN thesis TEXT")
     icols = {r[1] for r in conn.execute("PRAGMA table_info(insider_candidates)")}
     if icols and "vet_model" not in icols:
         conn.execute("ALTER TABLE insider_candidates ADD COLUMN vet_model TEXT")
@@ -383,8 +387,9 @@ def save_results(conn, run_id: int, candidates: list[dict]):
                (run_id, theme_id, ticker, company, role, composite, evidence_urls,
                 enrichment, flags, flag_price, flag_date,
                 vet_verdict, vet_score, vet_note, vet_bull, vet_bear, vet_numbers,
-                vet_model, vet_prompt_ver, vet_p_beat, vet_priced_in, channel)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                vet_model, vet_prompt_ver, vet_p_beat, vet_priced_in, channel,
+                thesis)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (run_id, theme_ids[name], c["ticker"], c.get("company", ""),
              c.get("role", ""), c.get("composite"),
              json.dumps(c.get("evidence_urls", [])),
@@ -395,7 +400,8 @@ def save_results(conn, run_id: int, candidates: list[dict]):
              c.get("vet_bull"), c.get("vet_bear"),
              json.dumps(c.get("vet_numbers", [])),
              c.get("vet_model"), c.get("vet_prompt_ver"), c.get("vet_p_beat"),
-             c.get("vet_priced_in"), c.get("channel", "media")),
+             c.get("vet_priced_in"), c.get("channel", "media"),
+             c.get("thesis")),
         )
     conn.commit()
 
@@ -403,7 +409,9 @@ def save_results(conn, run_id: int, candidates: list[dict]):
 def candidates_for_run(conn, run_id: int) -> list[dict]:
     """Candidates joined with their theme, in report shape."""
     rows = conn.execute(
-        """SELECT c.*, t.name AS theme, t.thesis, t.novelty, t.demand, t.upside,
+        """SELECT c.*, t.name AS theme,
+                  COALESCE(c.thesis, t.thesis) AS thesis,
+                  t.novelty, t.demand, t.upside,
                   t.status AS theme_status, t.etf_peers
            FROM candidates c JOIN themes t ON t.id = c.theme_id
            WHERE c.run_id=? ORDER BY c.composite DESC""",
