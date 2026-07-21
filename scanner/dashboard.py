@@ -260,8 +260,11 @@ TEMPLATE = """<!DOCTYPE html>
   </div>
   <table id="holdings">
     <thead><tr>
-      <th>Ticker</th><th>Qty</th><th>Cost basis $</th><th>Call</th>
-      <th>Score</th><th>Details</th><th></th>
+      <th>Ticker</th><th>Qty</th><th>Cost basis $</th>
+      <th title="Position value now at the latest refreshed price">Value now</th>
+      <th title="Gain/loss on your cost basis (raw)">P/L</th>
+      <th title="P/L minus SPY over the same window (since you added it) — strips out the market">vs SPY</th>
+      <th>Call</th><th>Score</th><th>Details</th><th></th>
     </tr></thead>
     <tbody></tbody>
   </table>
@@ -835,9 +838,17 @@ async function loadHoldings() {
 function renderHoldings() {
   const rows = HOLD.holdings.filter(h => h.ticker !== "CASH");
   const cash = (HOLD.holdings.find(h => h.ticker === "CASH") || {}).qty || 0;
+  const perf = HOLD.perf || {};
   const cost = rows.reduce((s, h) => s + (h.cost_basis || 0), 0);
-  document.getElementById("bookinfo").textContent =
-    `${rows.length} positions · cost $${cost.toLocaleString()} · cash $${cash.toLocaleString()}`;
+  const value = rows.reduce((s, h) => s + (perf[h.ticker]?.value ?? h.cost_basis ?? 0), 0);
+  const pl = value - cost;
+  const plPct = cost ? (pl / cost) * 100 : 0;
+  const asOf = HOLD.prices_at ? " · priced " + new Date(HOLD.prices_at).toLocaleDateString() : "";
+  document.getElementById("bookinfo").innerHTML =
+    `${rows.length} positions · cost $${Math.round(cost).toLocaleString()} · `
+    + `value $${Math.round(value).toLocaleString()} `
+    + `<span class="${pl >= 0 ? "new" : "flag"}">(${pl >= 0 ? "+" : ""}$${Math.round(pl).toLocaleString()}, ${plPct >= 0 ? "+" : ""}${plPct.toFixed(1)}%)</span>`
+    + ` · cash $${Math.round(cash).toLocaleString()}${asOf}`;
   document.querySelector("#holdings tbody").innerHTML = rows.map(h => {
     const e = HOLD.evals[h.ticker];
     // position call (hold/add/trim on YOUR shares) — a different question from
@@ -854,9 +865,18 @@ function renderHoldings() {
     const warns = (HOLD.watch || {})[h.ticker];
     const warnHtml = warns && warns.length
       ? `<div class="flag" style="font-size:12px">⚠ ${warns.map(esc).join(" · ")}</div>` : "";
+    const p = perf[h.ticker];
+    const plCell = !p ? '<span class="sub">—</span>'
+      : `<span class="${p.pl_pct >= 0 ? "new" : "flag"}">${p.pl_pct > 0 ? "+" : ""}${p.pl_pct}%</span>`
+        + `<div class="sub">${p.pl_dollars >= 0 ? "+" : ""}$${Math.round(p.pl_dollars).toLocaleString()}</div>`;
+    const vsCell = !p || p.vs_spy == null ? '<span class="sub">—</span>'
+      : `<span class="${p.vs_spy >= 0 ? "new" : "flag"}" title="P/L minus SPY since you added this position">${p.vs_spy > 0 ? "+" : ""}${p.vs_spy}%</span>`;
     return `<tr>
       <td>${tickerCell(h.ticker)}${earn}${warnHtml}</td>
       <td>${h.qty}</td><td>${h.cost_basis ?? ""}</td>
+      <td>${p ? "$" + Math.round(p.value).toLocaleString() : "—"}</td>
+      <td>${plCell}</td>
+      <td>${vsCell}</td>
       <td>${badge}</td>
       <td class="score">${e && e.score != null ? e.score : ""}</td>
       <td>${e ? `<details><summary>bull / bear / call</summary>

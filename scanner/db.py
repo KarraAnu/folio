@@ -604,16 +604,6 @@ def leaderboard(conn) -> list[dict]:
     snap = price_snapshot(conn)
     spy_hist = spy_closes(conn)
     spy_now = (snap.get("SPY") or {}).get("price")
-
-    def _spy_on(day: str):  # first close on/after the judged date (up to 6d slip)
-        if not day:
-            return None
-        base = date.fromisoformat(day[:10])
-        for i in range(7):
-            c = spy_hist.get((base + timedelta(days=i)).isoformat())
-            if c:
-                return c
-        return None
     by: dict[str, dict] = {}
     for r in rows:
         d = by.get(r["ticker"])
@@ -662,7 +652,7 @@ def leaderboard(conn) -> list[dict]:
             d["move_since_judged"] = round(move, 1)
             # benchmark the drift to SPY over the SAME window — a name down 4%
             # while the market fell 4% has not underperformed
-            spy_then = _spy_on(d.get("last_judged"))
+            spy_then = _spy_on(spy_hist, d.get("last_judged"))
             if spy_now and spy_then:
                 spy_move = (spy_now / spy_then - 1) * 100
                 d["move_vs_spy"] = round(move - spy_move, 1)
@@ -834,6 +824,43 @@ def save_spy_closes(conn, closes: dict[str, float]):
 
 def spy_closes(conn) -> dict[str, float]:
     return {r["day"]: r["close"] for r in conn.execute("SELECT * FROM spy_close")}
+
+
+def _spy_on(spy_hist: dict[str, float], day: str | None):
+    """First SPY close on/after `day` (up to 6 days' slip for weekends)."""
+    if not day:
+        return None
+    base = date.fromisoformat(day[:10])
+    for i in range(7):
+        c = spy_hist.get((base + timedelta(days=i)).isoformat())
+        if c:
+            return c
+    return None
+
+
+def holdings_performance(conn) -> dict[str, dict]:
+    """Per-position P/L on cost + vs-SPY-since-added, from the free price snapshot
+    (no quota). vs_spy uses the tool-entry date as the market reference."""
+    snap = price_snapshot(conn)
+    spy_hist = spy_closes(conn)
+    spy_now = (snap.get("SPY") or {}).get("price")
+    out: dict[str, dict] = {}
+    for h in get_holdings(conn):
+        t = h["ticker"]
+        s = snap.get(t)
+        if t == "CASH" or not s or not h.get("qty") or not h.get("cost_basis"):
+            continue
+        cost_ps = h["cost_basis"] / h["qty"]
+        now = s["price"]
+        pl = (now / cost_ps - 1) * 100
+        d = {"price_now": now, "pl_pct": round(pl, 1),
+             "value": round(h["qty"] * now, 2),
+             "pl_dollars": round(h["qty"] * now - h["cost_basis"], 2)}
+        spy_then = _spy_on(spy_hist, h.get("updated_at"))
+        d["vs_spy"] = round(pl - (spy_now / spy_then - 1) * 100, 1) \
+            if spy_now and spy_then else None
+        out[t] = d
+    return out
 
 
 def save_holdings_watch(conn, rows: list[dict]):

@@ -14,8 +14,11 @@ from .sources import fmp
 
 
 def judged_tickers(conn) -> list[str]:
-    return [r["ticker"] for r in conn.execute(
-        "SELECT DISTINCT ticker FROM candidates WHERE vet_verdict IS NOT NULL")]
+    """Every judged name plus current holdings — both want live drift."""
+    judged = {r["ticker"] for r in conn.execute(
+        "SELECT DISTINCT ticker FROM candidates WHERE vet_verdict IS NOT NULL")}
+    held = {h["ticker"] for h in db.get_holdings(conn) if h["ticker"] != "CASH"}
+    return sorted(judged | held)
 
 
 def refresh_prices(conn, progress=print, tickers: list[str] | None = None) -> int:

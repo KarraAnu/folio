@@ -55,7 +55,10 @@ class Api:
                     "evals": db.latest_holding_evals(conn),
                     "watch": {r["ticker"]: r["flags"]
                               for r in db.holdings_watch(conn)},
-                    "earnings": db.earnings_dates(conn)}
+                    "earnings": db.earnings_dates(conn),
+                    "perf": db.holdings_performance(conn),
+                    "prices_at": next(iter(db.price_snapshot(conn).values()),
+                                      {}).get("checked_at")}
         finally:
             conn.close()
 

@@ -65,6 +65,23 @@ def test_holdings_brief_carries_warnings_and_earnings(monkeypatch, tmp_path):
     assert "next_earnings" in vet.HOLDINGS_PROMPT
 
 
+def test_holdings_performance_pl_and_vs_spy(tmp_path, monkeypatch):
+    """Position P/L on cost + vs-SPY-since-added from the free price snapshot."""
+    import scanner.db as sdb
+    monkeypatch.setattr(sdb, "DB_PATH", tmp_path / "t.db")
+    conn = sdb.connect()
+    sdb.set_holding(conn, "MU", 2.0, 1800.0)   # 2 sh, $900/sh cost
+    added = conn.execute("SELECT updated_at FROM holdings WHERE ticker='MU'").fetchone()[0]
+    sdb.save_price_snapshot(conn, {"MU": 990.0, "SPY": 105.0})  # now $990/sh (+10%)
+    sdb.save_spy_closes(conn, {added: 100.0})   # SPY 100 -> 105 = +5% same window
+    perf = sdb.holdings_performance(conn)["MU"]
+    assert perf["pl_pct"] == 10.0              # (990/900 - 1)
+    assert perf["value"] == 1980.0 and perf["pl_dollars"] == 180.0
+    assert perf["vs_spy"] == 5.0               # +10% position minus +5% market
+    # CASH and un-priced names are skipped
+    assert "CASH" not in sdb.holdings_performance(conn)
+
+
 def test_vet_holdings_maps_actions(monkeypatch, tmp_path):
     # patch the shared launcher to return a canned judge response
     (tmp_path / "server.py").touch()   # self-contained fake numbers repo
