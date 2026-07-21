@@ -170,6 +170,18 @@ class Api:
         finally:
             conn.close()
 
+    def refresh_prices(self):
+        """Free spot-price refresh for judged names (no quota, runs inline)."""
+        conn = db.connect()
+        try:
+            from .prices import refresh_prices
+            n = refresh_prices(conn, progress=self._push)
+            from .dashboard import write_dashboard
+            write_dashboard(conn)
+            return {"refreshed": n}
+        finally:
+            conn.close()
+
     def run_sweep(self):
         return self._start(self._sweep_worker)
 

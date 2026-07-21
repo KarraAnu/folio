@@ -195,18 +195,17 @@ TEMPLATE = """<!DOCTYPE html>
 </div>
 
 <div id="tab-leaderboard" style="display:none">
-  <p class="sub" style="margin:14px 0 6px">Standing verdicts, ranked head-to-head — but a score
-    is only comparable to others judged under the <b>same prices</b>. Fresh judgments compare
-    fairly; stale ones predate today's tape, so the board defaults to <b>current only</b>.
-    Re-judge a stale name (type it in the Analyze box up top) to refresh it.</p>
+  <p class="sub" style="margin:14px 0 6px">Standing verdicts with <b>live drift</b>: each score
+    shows how far price has moved since it was judged, so a stale score is shown in context, not
+    hidden. A name that has moved a lot (⟳) has outrun its verdict — re-judge it (type it in the
+    Analyze box) to refresh. Prices refresh free on every sweep.</p>
   <div style="margin:0 0 10px" class="sub">
-    <label><input type="checkbox" id="lb-recent" checked onchange="renderLeaderboard()">
-      current only</label>
-    &nbsp; <select id="lb-window" onchange="renderLeaderboard()">
-      <option value="3">judged ≤3d ago</option>
-      <option value="7" selected>judged ≤7d ago</option>
-      <option value="14">judged ≤14d ago</option>
-    </select>
+    <button class="ghost" onclick="refreshPrices()">↻ Refresh prices</button>
+    <span id="prices-at"></span> &nbsp;·&nbsp;
+    <label><input type="checkbox" id="lb-drift" checked onchange="renderLeaderboard()">
+      flag names that drifted &gt;<span id="lb-thr">8</span>%</label>
+    &nbsp; <label><input type="checkbox" id="lb-recent" onchange="renderLeaderboard()">
+      hide judged &gt;14d ago</label>
     <span id="lb-count"></span>
   </div>
   <div id="chperf" style="display:none;margin:0 0 12px"></div>
@@ -215,7 +214,8 @@ TEMPLATE = """<!DOCTYPE html>
       <th data-lk="ticker">Ticker</th>
       <th data-lk="latest_channel" title="Channels that surfaced it (latest first)">Channel</th>
       <th data-lk="latest" title="Judge's latest conviction score">Latest&nbsp;judge</th>
-      <th data-lk="judged" title="How long ago it was judged — older = staler info">Age</th>
+      <th data-lk="judged" title="How long ago it was judged">Age</th>
+      <th data-lk="drift" title="Price move since it was judged — big move = the score predates today's price">Since&nbsp;judged</th>
       <th data-lk="verdict">Verdict</th>
       <th data-lk="priced_in" title="Judge's latest call: how much the market already paid for the thesis">Priced&nbsp;in</th>
       <th data-lk="p_beat" title="Judge's latest P(beats SPY over 3m)">P(beat)</th>
@@ -490,6 +490,7 @@ function lbVal(d, k) {
   if (k === "priced_in") return {low: 3, partial: 2, high: 1}[d.latest_priced_in] ?? 0;
   if (k === "p_beat") return d.latest_p_beat ?? -1;
   if (k === "judged") return d.last_judged || d.latest_date || "";  // newer sorts first (dir -1)
+  if (k === "drift") return d.move_since_judged ?? -999;
   return d[k] ?? (k === "ticker" ? "" : -999);
 }
 function fmtRet(v) {
@@ -501,29 +502,37 @@ function ageDays(d) {
   const j = d.last_judged || d.latest_date;
   return j ? Math.floor((Date.now() - Date.parse(j)) / 864e5) : null;
 }
+const DRIFT_THR = 8;  // % move since judged that marks a score as outrun
 function renderLeaderboard() {
   const all = (DATA.leaderboard || []).slice();
-  const winSel = document.getElementById("lb-window");
-  const win = winSel ? Number(winSel.value) : 7;
-  const currentOnly = document.getElementById("lb-recent")?.checked;
-  let rows = all;
-  if (currentOnly) rows = all.filter(d => { const a = ageDays(d); return a != null && a <= win; });
+  const hideOld = document.getElementById("lb-recent")?.checked;
+  const flagDrift = document.getElementById("lb-drift")?.checked;
+  let rows = hideOld ? all.filter(d => { const a = ageDays(d); return a != null && a <= 14; }) : all;
   rows.sort((a,b) => { const x = lbVal(a,lbKey), y = lbVal(b,lbKey);
     return (x > y ? 1 : x < y ? -1 : 0) * lbDir; });
+  const pa = document.getElementById("prices-at");
+  if (pa) pa.textContent = DATA.prices_at
+    ? "prices as of " + new Date(DATA.prices_at).toLocaleString() : "prices not yet refreshed";
+  const drifted = all.filter(d => d.move_since_judged != null
+    && Math.abs(d.move_since_judged) >= DRIFT_THR).length;
   const cnt = document.getElementById("lb-count");
-  if (cnt) cnt.textContent = ` — ${rows.length} of ${all.length} names`
-    + (currentOnly ? ` judged in the last ${win}d` : " (all, incl. stale)");
+  if (cnt) cnt.textContent = ` — ${rows.length} names · ${drifted} drifted >${DRIFT_THR}% since judged`;
   document.querySelector("#lb tbody").innerHTML = rows.length ? rows.map(d => {
     const age = ageDays(d);
-    const stale = age == null || age > win;
+    const mv = d.move_since_judged;
+    const outrun = mv != null && Math.abs(mv) >= DRIFT_THR;
     const chs = (d.channels || [d.latest_channel]).slice().reverse();
     const ageCell = age == null ? "—"
       : age === 0 ? "today" : age === 1 ? "1d ago" : `${age}d ago`;
-    return `<tr${stale ? ' style="opacity:.5"' : ""}>
+    const driftCell = mv == null ? '<span class="sub">—</span>'
+      : `<span class="${mv >= 0 ? "new" : "flag"}">${mv > 0 ? "+" : ""}${mv}%</span>`
+        + (outrun && flagDrift ? ' <span class="flag" title="price has moved far from where it was judged — the score predates this move; re-judge to refresh">⟳</span>' : "");
+    return `<tr${outrun && flagDrift ? ' style="opacity:.6"' : ""}>
       <td>${tickerCell(d.ticker)}${(DATA.watchlist || []).some(w => w.ticker === d.ticker) ? " ⭐" : ""}${earnBadge(d.ticker)}</td>
       <td>${chs.map(chBadge).join(" ")}</td>
       <td class="score">${d.latest_score ?? "—"}</td>
-      <td class="sub">${ageCell}${stale ? ' <span class="flag" title="judged under older prices — not comparable to fresh scores; re-judge to refresh">⏳ stale</span>' : ""}</td>
+      <td class="sub">${ageCell}</td>
+      <td>${driftCell}</td>
       <td>${d.latest_verdict ? (VERDICT_BADGE[d.latest_verdict] + " " + d.latest_verdict) : "—"}</td>
       <td>${piBadge(d.latest_priced_in)}</td>
       <td>${d.latest_p_beat != null ? Math.round(d.latest_p_beat * 100) + "%" : "—"}</td>
@@ -534,9 +543,15 @@ function renderLeaderboard() {
       <td class="thesis">${esc(d.latest_theme || "")}</td>
     </tr>`;
   }).join("")
-    : `<tr><td colspan="14" class="empty">${all.length
-        ? "nothing judged in this window — widen it or uncheck 'current only'"
+    : `<tr><td colspan="15" class="empty">${all.length
+        ? "nothing in this view — uncheck 'hide judged >14d ago'"
         : "nothing judged yet — run a sweep, then judge"}</td></tr>`;
+}
+async function refreshPrices() {
+  if (!window.pywebview) { alert("Price refresh runs in the desktop app."); return; }
+  const pa = document.getElementById("prices-at"); pa.textContent = "refreshing…";
+  try { await pywebview.api.refresh_prices(); await refresh(); renderTab("leaderboard"); }
+  catch (e) { pa.textContent = "refresh failed: " + e; }
 }
 document.querySelectorAll("#lb th[data-lk]").forEach(th =>
   th.addEventListener("click", () => {
@@ -1018,6 +1033,7 @@ def build_data(conn) -> dict:
         "channel_perf": channel_perf,
         "llm_stats": llm_stats,
         "earnings": _db.earnings_dates(conn),
+        "prices_at": next(iter(_db.price_snapshot(conn).values()), {}).get("checked_at"),
         "watchlist": watchlist,
         "generated": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
     }

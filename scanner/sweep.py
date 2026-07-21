@@ -136,6 +136,11 @@ def _run(cfg, conn, progress, run_id, stage, cancel=None) -> int:
             run_watch(conn, cfg, progress)
         except Exception as e:
             progress(f"watch: failed ({e}) — continuing")
+        try:  # refresh spot prices so the leaderboard shows drift since judged
+            from .prices import refresh_prices
+            refresh_prices(conn, progress)
+        except Exception as e:
+            progress(f"prices: refresh failed ({e}) — continuing")
 
     stage("pool")
     expired = db.expire_pending(

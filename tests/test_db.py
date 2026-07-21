@@ -73,6 +73,23 @@ def test_leaderboard_standing_verdict_survives_unjudged_appearance(tmp_path, mon
     assert mu["channels"] == ["revisions", "screen"]  # both discovery paths kept
 
 
+def test_leaderboard_price_drift_since_judged(tmp_path, monkeypatch):
+    """Refreshed spot price -> move-since-judged, so stale scores show context."""
+    conn = _conn(tmp_path, monkeypatch)
+    r = sdb.start_run(conn)
+    sdb.save_results(conn, r, [{
+        "ticker": "MU", "theme": "t", "thesis": "th", "composite": 5.0,
+        "vet_verdict": "supported", "vet_score": 7.0,
+        "enrichment": {"price": 900.0}}])  # judged at $900 (flag_price)
+    # before any refresh: no drift
+    assert {d["ticker"]: d for d in sdb.leaderboard(conn)}["MU"]["move_since_judged"] is None
+    sdb.save_price_snapshot(conn, {"MU": 810.0})   # now $810
+    mu = {d["ticker"]: d for d in sdb.leaderboard(conn)}["MU"]
+    assert mu["price_now"] == 810.0
+    assert mu["move_since_judged"] == -10.0        # the 7.0 predates a -10% move
+    assert sdb.price_snapshot(conn)["MU"]["price"] == 810.0
+
+
 def test_mark_pending_judged_by_ticker(tmp_path, monkeypatch):
     """Manual judgments carry no pending id but still settle pool rows."""
     conn = _conn(tmp_path, monkeypatch)

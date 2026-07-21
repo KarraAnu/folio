@@ -49,6 +49,18 @@ def judge(tickers):
                  or None)
 
 
+@main.command("refresh-prices")
+def refresh_prices_cmd():
+    """Refresh spot prices for every judged ticker (free — no Claude quota)."""
+    from .prices import refresh_prices
+    load_config()  # loads .env (FMP key)
+    conn = db.connect()
+    n = refresh_prices(conn, progress=_echo_progress)
+    from .dashboard import write_dashboard
+    write_dashboard(conn)
+    print(f"refreshed {n} prices; dashboard updated")
+
+
 @main.command()
 def pending():
     """List the pending candidate pool."""

@@ -161,6 +161,11 @@ CREATE TABLE IF NOT EXISTS holdings_watch (
     flags TEXT DEFAULT '[]',           --  replaced wholesale each sweep
     checked_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS price_snapshot (
+    ticker TEXT PRIMARY KEY,            -- latest spot price for judged names,
+    price REAL,                        --  refreshed on sweep / on demand (free,
+    checked_at TEXT NOT NULL           --  no quota) so stale scores show drift
+);
 CREATE TABLE IF NOT EXISTS channel_events (
     id INTEGER PRIMARY KEY,       -- append-only: every channel firing, even refreshes
     run_id INTEGER,               -- the sweep/judgment that logged it
@@ -587,11 +592,12 @@ def leaderboard(conn) -> list[dict]:
     we first discovered it" — and fill in as backtest horizons mature."""
     rows = conn.execute(
         """SELECT c.ticker, c.run_id, c.vet_score, c.vet_verdict, c.composite,
-                  c.vet_priced_in, c.vet_p_beat,
+                  c.vet_priced_in, c.vet_p_beat, c.flag_price,
                   c.flag_date, c.ret_2w, c.ret_1m, c.ret_3m, c.channel,
                   t.name AS theme, r.started_at
            FROM candidates c JOIN themes t ON t.id = c.theme_id
            JOIN runs r ON r.id = c.run_id ORDER BY c.run_id""").fetchall()
+    snap = price_snapshot(conn)
     by: dict[str, dict] = {}
     for r in rows:
         d = by.get(r["ticker"])
@@ -617,11 +623,13 @@ def leaderboard(conn) -> list[dict]:
             d["latest_priced_in"] = r["vet_priced_in"]
             d["latest_p_beat"] = r["vet_p_beat"]
             d["last_judged"] = (r["started_at"] or "")[:10]
+            d["judged_price"] = r["flag_price"]  # spot when it got this score
         d.setdefault("latest_score", None)
         d.setdefault("latest_verdict", None)
         d.setdefault("latest_priced_in", None)
         d.setdefault("latest_p_beat", None)
         d.setdefault("last_judged", None)
+        d.setdefault("judged_price", None)
         d["latest_composite"] = r["composite"]
         d["latest_theme"] = r["theme"]
         d["latest_date"] = (r["started_at"] or "")[:10]
@@ -629,6 +637,15 @@ def leaderboard(conn) -> list[dict]:
     out = []
     for d in by.values():
         d["times_seen"] = len(d.pop("run_ids"))
+        # market reality since the score was set (free — spot vs judged price)
+        s = snap.get(d["ticker"])
+        if s and d.get("judged_price"):
+            d["price_now"] = s["price"]
+            d["priced_at"] = s["checked_at"]
+            d["move_since_judged"] = round(
+                (s["price"] / d["judged_price"] - 1) * 100, 1)
+        else:
+            d["price_now"] = d["move_since_judged"] = None
         out.append(d)
     out.sort(key=lambda d: (d["latest_score"] is None,
                             -(d["latest_score"] or 0), -d["times_seen"]))
@@ -770,6 +787,19 @@ def earnings_dates(conn) -> dict[str, str]:
     return {r["ticker"]: r["report_date"] for r in conn.execute(
         "SELECT ticker, report_date FROM earnings_dates "
         "WHERE report_date >= date('now')")}
+
+
+def save_price_snapshot(conn, prices: dict[str, float]):
+    now = datetime.now(timezone.utc).isoformat()
+    conn.executemany(
+        "INSERT OR REPLACE INTO price_snapshot (ticker, price, checked_at) "
+        "VALUES (?,?,?)", [(t.upper(), p, now) for t, p in prices.items() if p])
+    conn.commit()
+
+
+def price_snapshot(conn) -> dict[str, dict]:
+    return {r["ticker"]: {"price": r["price"], "checked_at": r["checked_at"]}
+            for r in conn.execute("SELECT * FROM price_snapshot")}
 
 
 def save_holdings_watch(conn, rows: list[dict]):
