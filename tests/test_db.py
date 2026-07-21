@@ -89,6 +89,13 @@ def test_leaderboard_price_drift_since_judged(tmp_path, monkeypatch):
     assert mu["move_since_judged"] == -10.0        # the 7.0 predates a -10% move
     assert sdb.price_snapshot(conn)["MU"]["price"] == 810.0
 
+    # vs-SPY: strip out a market that also fell over the same window
+    jd = mu["last_judged"]                          # the run's date (today)
+    sdb.save_price_snapshot(conn, {"MU": 810.0, "SPY": 95.0})
+    sdb.save_spy_closes(conn, {jd: 100.0})          # SPY 100 -> 95 = -5% same window
+    mu = {d["ticker"]: d for d in sdb.leaderboard(conn)}["MU"]
+    assert mu["move_vs_spy"] == -5.0               # -10% name minus -5% market
+
 
 def test_mark_pending_judged_by_ticker(tmp_path, monkeypatch):
     """Manual judgments carry no pending id but still settle pool rows."""

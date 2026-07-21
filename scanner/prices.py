@@ -19,7 +19,10 @@ def judged_tickers(conn) -> list[str]:
 
 
 def refresh_prices(conn, progress=print, tickers: list[str] | None = None) -> int:
-    """Fetch + store spot prices for judged names. Returns count refreshed."""
+    """Fetch + store spot prices for judged names, plus SPY spot + recent EOD
+    history so the leaderboard can benchmark each name's drift to the market.
+    Returns count of names refreshed."""
+    from datetime import date, timedelta
     tickers = tickers if tickers is not None else judged_tickers(conn)
     if not tickers:
         return 0
@@ -31,9 +34,20 @@ def refresh_prices(conn, progress=print, tickers: list[str] | None = None) -> in
             except Exception:
                 return t, None
         with ThreadPoolExecutor(max_workers=8) as pool:
-            for t, p in pool.map(one, tickers):
+            for t, p in pool.map(one, [*tickers, "SPY"]):  # SPY spot for the benchmark
                 if p:
                     prices[t] = p
+        try:  # SPY EOD history covering the oldest live judgment window (~90d)
+            start = (date.today() - timedelta(days=95)).isoformat()
+            hist = fmp._get(client, "/stable/historical-price-eod/light", quiet=True,
+                            symbol="SPY", **{"from": start, "to": date.today().isoformat()})
+            closes = {r["date"][:10]: (r.get("price") or r.get("close"))
+                      for r in (hist or []) if r.get("date")}
+            if closes:
+                db.save_spy_closes(conn, closes)
+        except Exception:
+            pass  # names still get raw drift; only the vs-SPY column degrades
     db.save_price_snapshot(conn, prices)
-    progress(f"  prices: refreshed {len(prices)}/{len(tickers)} judged tickers")
-    return len(prices)
+    n = len([t for t in prices if t != "SPY"])
+    progress(f"  prices: refreshed {n}/{len(tickers)} judged tickers (+SPY benchmark)")
+    return n

@@ -1,7 +1,7 @@
 import json
 import sqlite3
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from .config import DB_PATH
 
@@ -165,6 +165,10 @@ CREATE TABLE IF NOT EXISTS price_snapshot (
     ticker TEXT PRIMARY KEY,            -- latest spot price for judged names,
     price REAL,                        --  refreshed on sweep / on demand (free,
     checked_at TEXT NOT NULL           --  no quota) so stale scores show drift
+);
+CREATE TABLE IF NOT EXISTS spy_close (
+    day TEXT PRIMARY KEY,               -- SPY EOD closes, to benchmark each
+    close REAL                         --  name's drift over ITS judged window
 );
 CREATE TABLE IF NOT EXISTS channel_events (
     id INTEGER PRIMARY KEY,       -- append-only: every channel firing, even refreshes
@@ -598,6 +602,18 @@ def leaderboard(conn) -> list[dict]:
            FROM candidates c JOIN themes t ON t.id = c.theme_id
            JOIN runs r ON r.id = c.run_id ORDER BY c.run_id""").fetchall()
     snap = price_snapshot(conn)
+    spy_hist = spy_closes(conn)
+    spy_now = (snap.get("SPY") or {}).get("price")
+
+    def _spy_on(day: str):  # first close on/after the judged date (up to 6d slip)
+        if not day:
+            return None
+        base = date.fromisoformat(day[:10])
+        for i in range(7):
+            c = spy_hist.get((base + timedelta(days=i)).isoformat())
+            if c:
+                return c
+        return None
     by: dict[str, dict] = {}
     for r in rows:
         d = by.get(r["ticker"])
@@ -642,10 +658,18 @@ def leaderboard(conn) -> list[dict]:
         if s and d.get("judged_price"):
             d["price_now"] = s["price"]
             d["priced_at"] = s["checked_at"]
-            d["move_since_judged"] = round(
-                (s["price"] / d["judged_price"] - 1) * 100, 1)
+            move = (s["price"] / d["judged_price"] - 1) * 100
+            d["move_since_judged"] = round(move, 1)
+            # benchmark the drift to SPY over the SAME window — a name down 4%
+            # while the market fell 4% has not underperformed
+            spy_then = _spy_on(d.get("last_judged"))
+            if spy_now and spy_then:
+                spy_move = (spy_now / spy_then - 1) * 100
+                d["move_vs_spy"] = round(move - spy_move, 1)
+            else:
+                d["move_vs_spy"] = None
         else:
-            d["price_now"] = d["move_since_judged"] = None
+            d["price_now"] = d["move_since_judged"] = d["move_vs_spy"] = None
         out.append(d)
     out.sort(key=lambda d: (d["latest_score"] is None,
                             -(d["latest_score"] or 0), -d["times_seen"]))
@@ -800,6 +824,16 @@ def save_price_snapshot(conn, prices: dict[str, float]):
 def price_snapshot(conn) -> dict[str, dict]:
     return {r["ticker"]: {"price": r["price"], "checked_at": r["checked_at"]}
             for r in conn.execute("SELECT * FROM price_snapshot")}
+
+
+def save_spy_closes(conn, closes: dict[str, float]):
+    conn.executemany("INSERT OR REPLACE INTO spy_close (day, close) VALUES (?,?)",
+                     [(d[:10], c) for d, c in closes.items() if c])
+    conn.commit()
+
+
+def spy_closes(conn) -> dict[str, float]:
+    return {r["day"]: r["close"] for r in conn.execute("SELECT * FROM spy_close")}
 
 
 def save_holdings_watch(conn, rows: list[dict]):

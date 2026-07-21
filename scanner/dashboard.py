@@ -195,10 +195,11 @@ TEMPLATE = """<!DOCTYPE html>
 </div>
 
 <div id="tab-leaderboard" style="display:none">
-  <p class="sub" style="margin:14px 0 6px">Standing verdicts with <b>live drift</b>: each score
-    shows how far price has moved since it was judged, so a stale score is shown in context, not
-    hidden. A name that has moved a lot (⟳) has outrun its verdict — re-judge it (type it in the
-    Analyze box) to refresh. Prices refresh free on every sweep.</p>
+  <p class="sub" style="margin:14px 0 6px">Standing verdicts with <b>live drift vs SPY</b>: each
+    score shows how the stock has done <b>against the market</b> since it was judged — so a name
+    that only fell because the whole tape fell reads flat, not red (raw move in parentheses). A
+    name that has moved a lot (⟳) has outrun its verdict — re-judge it (Analyze box) to refresh.
+    Prices refresh free on every sweep.</p>
   <div style="margin:0 0 10px" class="sub">
     <button class="ghost" onclick="refreshPrices()">↻ Refresh prices</button>
     <span id="prices-at"></span> &nbsp;·&nbsp;
@@ -215,7 +216,7 @@ TEMPLATE = """<!DOCTYPE html>
       <th data-lk="latest_channel" title="Channels that surfaced it (latest first)">Channel</th>
       <th data-lk="latest" title="Judge's latest conviction score">Latest&nbsp;judge</th>
       <th data-lk="judged" title="How long ago it was judged">Age</th>
-      <th data-lk="drift" title="Price move since it was judged — big move = the score predates today's price">Since&nbsp;judged</th>
+      <th data-lk="drift" title="Price move vs SPY since it was judged — strips out the market, so this is real over/under-performance. Raw move in parentheses.">Since&nbsp;judged<br><span class="sub">vs SPY</span></th>
       <th data-lk="verdict">Verdict</th>
       <th data-lk="priced_in" title="Judge's latest call: how much the market already paid for the thesis">Priced&nbsp;in</th>
       <th data-lk="p_beat" title="Judge's latest P(beats SPY over 3m)">P(beat)</th>
@@ -490,7 +491,7 @@ function lbVal(d, k) {
   if (k === "priced_in") return {low: 3, partial: 2, high: 1}[d.latest_priced_in] ?? 0;
   if (k === "p_beat") return d.latest_p_beat ?? -1;
   if (k === "judged") return d.last_judged || d.latest_date || "";  // newer sorts first (dir -1)
-  if (k === "drift") return d.move_since_judged ?? -999;
+  if (k === "drift") return d.move_vs_spy ?? d.move_since_judged ?? -999;
   return d[k] ?? (k === "ticker" ? "" : -999);
 }
 function fmtRet(v) {
@@ -519,13 +520,16 @@ function renderLeaderboard() {
   if (cnt) cnt.textContent = ` — ${rows.length} names · ${drifted} drifted >${DRIFT_THR}% since judged`;
   document.querySelector("#lb tbody").innerHTML = rows.length ? rows.map(d => {
     const age = ageDays(d);
-    const mv = d.move_since_judged;
+    const mv = d.move_since_judged;           // raw price move
+    const ex = d.move_vs_spy;                 // benchmarked to SPY (the honest one)
     const outrun = mv != null && Math.abs(mv) >= DRIFT_THR;
     const chs = (d.channels || [d.latest_channel]).slice().reverse();
     const ageCell = age == null ? "—"
       : age === 0 ? "today" : age === 1 ? "1d ago" : `${age}d ago`;
-    const driftCell = mv == null ? '<span class="sub">—</span>'
-      : `<span class="${mv >= 0 ? "new" : "flag"}">${mv > 0 ? "+" : ""}${mv}%</span>`
+    const primary = ex != null ? ex : mv;     // lead with vs-SPY when we have it
+    const driftCell = primary == null ? '<span class="sub">—</span>'
+      : `<span class="${primary >= 0 ? "new" : "flag"}" title="${ex != null ? "vs SPY over the same window" : "raw move (SPY benchmark unavailable)"}">${primary > 0 ? "+" : ""}${primary}%${ex != null ? "" : " raw"}</span>`
+        + (ex != null && mv != null ? ` <span class="sub">(${mv > 0 ? "+" : ""}${mv}% raw)</span>` : "")
         + (outrun && flagDrift ? ' <span class="flag" title="price has moved far from where it was judged — the score predates this move; re-judge to refresh">⟳</span>' : "");
     return `<tr${outrun && flagDrift ? ' style="opacity:.6"' : ""}>
       <td>${tickerCell(d.ticker)}${(DATA.watchlist || []).some(w => w.ticker === d.ticker) ? " ⭐" : ""}${earnBadge(d.ticker)}</td>
