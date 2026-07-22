@@ -49,6 +49,51 @@ def judge(tickers):
                  or None)
 
 
+@main.command()
+def themes():
+    """List the theme catalog with each theme's live tip (seeds on first run)."""
+    from . import themes as themes_mod
+    conn = db.connect()
+    if not conn.execute("SELECT 1 FROM theme_catalog LIMIT 1").fetchone():
+        themes_mod.seed_default_themes(conn, progress=_echo_progress)
+    for t in db.themes_with_members(conn):
+        tip = t["top"]
+        line = f"{t['name']:<28} {t['n_members']:>2} names · {t['n_judged']} judged"
+        if tip:
+            line += f"  → tip {tip['ticker']} {tip['latest_score']} {tip['latest_verdict']}"
+        print(line)
+
+
+@main.command("find-members")
+@click.argument("theme")
+def find_members_cmd(theme):
+    """Scan for names belonging to THEME (name or id) via the LLM member-finder."""
+    from . import themes as themes_mod
+    conn = db.connect()
+    row = conn.execute(
+        "SELECT id FROM theme_catalog WHERE name=? OR id=?",
+        (theme, theme if theme.isdigit() else -1)).fetchone()
+    if not row:
+        raise click.ClickException(f"no theme matching '{theme}' — see `scanner themes`")
+    added = themes_mod.find_theme_members(conn, row["id"], load_config(),
+                                          progress=_echo_progress)
+    print(f"added {len(added)}: {', '.join(added) or '(none)'}")
+
+
+@main.command("judge-theme")
+@click.argument("theme")
+def judge_theme_cmd(theme):
+    """Judge every stock under THEME (name or id) as a set."""
+    from . import themes as themes_mod
+    conn = db.connect()
+    row = conn.execute(
+        "SELECT id FROM theme_catalog WHERE name=? OR id=?",
+        (theme, theme if theme.isdigit() else -1)).fetchone()
+    if not row:
+        raise click.ClickException(f"no theme matching '{theme}' — see `scanner themes`")
+    themes_mod.judge_theme(conn, row["id"], load_config(), progress=_echo_progress)
+
+
 @main.command("refresh-prices")
 def refresh_prices_cmd():
     """Refresh spot prices for every judged ticker (free — no Claude quota)."""

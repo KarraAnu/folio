@@ -170,6 +170,21 @@ CREATE TABLE IF NOT EXISTS spy_close (
     day TEXT PRIMARY KEY,               -- SPY EOD closes, to benchmark each
     close REAL                         --  name's drift over ITS judged window
 );
+CREATE TABLE IF NOT EXISTS theme_catalog (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,          -- durable investable theme (v7)
+    description TEXT DEFAULT '',        -- the thesis / what the theme is
+    keywords TEXT DEFAULT '',           -- comma-sep hints for the member-finder
+    source TEXT DEFAULT 'user',         -- user | seed | scanner
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS theme_members (
+    theme_id INTEGER NOT NULL REFERENCES theme_catalog(id) ON DELETE CASCADE,
+    ticker TEXT NOT NULL,
+    source TEXT DEFAULT 'user',          -- user | seed | scanner
+    added_at TEXT NOT NULL,
+    UNIQUE(theme_id, ticker)
+);
 CREATE TABLE IF NOT EXISTS channel_events (
     id INTEGER PRIMARY KEY,       -- append-only: every channel firing, even refreshes
     run_id INTEGER,               -- the sweep/judgment that logged it
@@ -878,6 +893,91 @@ def holdings_watch(conn) -> list[dict]:
              "checked_at": r["checked_at"]}
             for r in conn.execute(
                 "SELECT * FROM holdings_watch ORDER BY ticker")]
+
+
+# --- theme catalog (v7): durable investable sets over the judgment engine ---
+
+def create_theme(conn, name: str, description: str = "", keywords: str = "",
+                 source: str = "user") -> int:
+    now = datetime.now(timezone.utc).isoformat()
+    cur = conn.execute(
+        """INSERT INTO theme_catalog (name, description, keywords, source, created_at)
+           VALUES (?,?,?,?,?)
+           ON CONFLICT(name) DO UPDATE SET
+             description=CASE WHEN excluded.description!='' THEN excluded.description
+                              ELSE theme_catalog.description END,
+             keywords=CASE WHEN excluded.keywords!='' THEN excluded.keywords
+                           ELSE theme_catalog.keywords END""",
+        (name.strip(), description, keywords, source, now))
+    conn.commit()
+    row = conn.execute("SELECT id FROM theme_catalog WHERE name=?",
+                       (name.strip(),)).fetchone()
+    return row["id"]
+
+
+def delete_theme(conn, theme_id: int):
+    conn.execute("DELETE FROM theme_members WHERE theme_id=?", (theme_id,))
+    conn.execute("DELETE FROM theme_catalog WHERE id=?", (theme_id,))
+    conn.commit()
+
+
+def add_theme_member(conn, theme_id: int, ticker: str, source: str = "user"):
+    conn.execute(
+        """INSERT OR IGNORE INTO theme_members (theme_id, ticker, source, added_at)
+           VALUES (?,?,?,?)""",
+        (theme_id, ticker.strip().upper(), source,
+         datetime.now(timezone.utc).isoformat()))
+    conn.commit()
+
+
+def remove_theme_member(conn, theme_id: int, ticker: str):
+    conn.execute("DELETE FROM theme_members WHERE theme_id=? AND ticker=?",
+                 (theme_id, ticker.strip().upper()))
+    conn.commit()
+
+
+def theme_member_tickers(conn, theme_id: int) -> list[str]:
+    return [r["ticker"] for r in conn.execute(
+        "SELECT ticker FROM theme_members WHERE theme_id=? ORDER BY ticker",
+        (theme_id,))]
+
+
+def themes_with_members(conn) -> list[dict]:
+    """Every theme with its members enriched by latest verdict + live drift.
+
+    Members reuse the leaderboard row (verdict/priced_in/p_beat/move_vs_spy) so
+    a theme card is a same-lens comparison of names within the set. Members
+    never judged show as unjudged."""
+    lb = {d["ticker"]: d for d in leaderboard(conn)}
+    themes = []
+    for t in conn.execute("SELECT * FROM theme_catalog ORDER BY name"):
+        members = []
+        for m in conn.execute(
+                "SELECT ticker, source FROM theme_members WHERE theme_id=? ORDER BY ticker",
+                (t["id"],)):
+            d = lb.get(m["ticker"], {})
+            members.append({
+                "ticker": m["ticker"], "member_source": m["source"],
+                "latest_score": d.get("latest_score"),
+                "latest_verdict": d.get("latest_verdict"),
+                "latest_priced_in": d.get("latest_priced_in"),
+                "latest_p_beat": d.get("latest_p_beat"),
+                "last_judged": d.get("last_judged"),
+                "move_since_judged": d.get("move_since_judged"),
+                "move_vs_spy": d.get("move_vs_spy"),
+                "latest_theme": d.get("latest_theme"),
+            })
+        # best fresh judged name = the theme's live tip
+        judged = [m for m in members if m["latest_score"] is not None]
+        judged.sort(key=lambda m: m["latest_score"], reverse=True)
+        themes.append({
+            "id": t["id"], "name": t["name"], "description": t["description"],
+            "keywords": t["keywords"], "source": t["source"],
+            "members": members, "n_members": len(members),
+            "n_judged": len(judged),
+            "top": judged[0] if judged else None,
+        })
+    return themes
 
 
 def ticker_events(conn, ticker: str) -> list[dict]:

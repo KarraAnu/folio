@@ -137,7 +137,8 @@ TEMPLATE = """<!DOCTYPE html>
     <div id="log"></div>
   </details>
   <div class="tabs">
-    <div class="tab active" data-tab="pending">Pending</div>
+    <div class="tab active" data-tab="themes">Themes</div>
+    <div class="tab" data-tab="pending">Pending</div>
     <div class="tab" data-tab="candidates">Judged</div>
     <div class="tab" data-tab="leaderboard">Leaderboard</div>
     <div class="tab" data-tab="insider">Insider</div>
@@ -145,7 +146,22 @@ TEMPLATE = """<!DOCTYPE html>
   </div>
 </header>
 
-<div id="tab-pending">
+<div id="tab-themes">
+  <p class="sub" style="margin:14px 0 10px">Investable <b>sets</b>, not a flat pile — each
+    theme is a bounded group compared within itself, with its best fresh judged name as the
+    live tip. Add names by hand, let the <b>finder</b> scan for members, then <b>judge the
+    whole set</b>. Drift is vs SPY since judged (raw in parens).</p>
+  <div class="barrow" style="margin:0 0 12px">
+    <input id="nt-name" placeholder="new theme name" size="20">
+    <input id="nt-desc" placeholder="what it is (thesis)" size="34">
+    <button class="ghost" onclick="createTheme()">+ Add theme</button>
+    <span id="themes-priced" class="sub"></span>
+  </div>
+  <div id="themes-list"></div>
+  <div id="themes-suggested" style="margin-top:18px"></div>
+</div>
+
+<div id="tab-pending" style="display:none">
   <p class="sub" style="margin:14px 0 10px">What the channels surfaced, waiting for judgment.
     Sweeps are deterministic and free; <b>Judge pending</b> spends Claude quota on the best of
     the pool (channel floor slots + per-channel rank).</p>
@@ -751,7 +767,10 @@ async function judgeManual() {
 function judgeDone(ok) {
   setRunning(false); stopProgress();
   appendLog(ok ? "— judgment complete —" : "— judgment stopped (see log) —");
-  refresh(); renderTab("candidates");
+  refresh();
+  // stay on Themes after a set-judge; otherwise show the fresh verdicts
+  const active = document.querySelector(".tab.active")?.dataset.tab;
+  renderTab(active === "themes" ? "themes" : "candidates");
 }
 function scanDone(ok) { judgeDone(ok); }  // legacy hook
 async function refresh() {
@@ -763,13 +782,117 @@ async function refresh() {
 function renderTab(name) {
   document.querySelectorAll(".tab").forEach(t =>
     t.classList.toggle("active", t.dataset.tab === name));
-  for (const pane of ["pending", "candidates", "leaderboard", "insider", "holdings"])
+  for (const pane of ["themes", "pending", "candidates", "leaderboard", "insider", "holdings"])
     document.getElementById("tab-" + pane).style.display = name === pane ? "" : "none";
+  if (name === "themes") loadThemes();
   if (name === "holdings") loadHoldings();
   if (name === "insider") loadInsider();
 }
 document.querySelectorAll(".tab").forEach(t =>
   t.addEventListener("click", () => renderTab(t.dataset.tab)));
+
+// ---- themes (v7) — the landing surface ----
+let THEMES = {themes: [], suggested: []};
+async function loadThemes() {
+  if (window.pywebview) { THEMES = await pywebview.api.get_themes(); }
+  else { THEMES = {themes: (DATA || BAKED || {}).themes || [], suggested: [],
+                   prices_at: (DATA || BAKED || {}).prices_at, readonly: true}; }
+  renderThemes();
+}
+function drift(m) {
+  const ex = m.move_vs_spy, raw = m.move_since_judged;
+  const v = ex != null ? ex : raw;
+  if (v == null) return '<span class="sub">—</span>';
+  return `<span class="${v >= 0 ? "new" : "flag"}" title="${ex != null ? "vs SPY since judged" : "raw move"}">${v > 0 ? "+" : ""}${v}%</span>`
+    + (ex != null && raw != null ? ` <span class="sub">(${raw > 0 ? "+" : ""}${raw}% raw)</span>` : "");
+}
+function memberRow(t, m) {
+  const age = m.last_judged
+    ? Math.floor((Date.now() - Date.parse(m.last_judged)) / 864e5) + "d" : "";
+  const v = m.latest_verdict;
+  return `<tr>
+    <td>${tickerCell(m.ticker)}${earnBadge(m.ticker)}
+      ${m.member_source === "scanner" ? '<span class="sub" title="added by the finder">🔎</span>' : ""}</td>
+    <td class="score">${m.latest_score ?? "—"}</td>
+    <td>${v ? VERDICT_BADGE[v] + " " + v : '<span class="sub">not judged</span>'}</td>
+    <td>${piBadge(m.latest_priced_in)}</td>
+    <td>${m.latest_p_beat != null ? Math.round(m.latest_p_beat * 100) + "%" : "—"}</td>
+    <td>${drift(m)}</td>
+    <td class="sub">${age}</td>
+    <td><a href="#" class="sub" onclick="rmMember(${t.id},'${esc(m.ticker)}');return false">✕</a></td>
+  </tr>`;
+}
+function renderThemes() {
+  const pa = document.getElementById("themes-priced");
+  pa.textContent = THEMES.prices_at ? "· prices " + new Date(THEMES.prices_at).toLocaleDateString() : "";
+  document.getElementById("themes-list").innerHTML = (THEMES.themes || []).map(t => {
+    const members = t.members.slice().sort((a, b) =>
+      (b.latest_score ?? -1) - (a.latest_score ?? -1));
+    const tip = t.top;
+    return `<div style="border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin-bottom:14px;background:var(--panel)">
+      <div class="barrow">
+        <h2 style="font-size:17px;margin:0">${esc(t.name)}</h2>
+        <span class="sub">${t.n_members} names · ${t.n_judged} judged</span>
+        ${tip ? `<span class="new" title="best fresh judged name in the set">▸ tip: <b>${esc(tip.ticker)}</b> ${tip.latest_score} ${esc(tip.latest_verdict || "")}</span>` : ""}
+        <span style="flex:1"></span>
+        <button class="ghost" onclick="findMembers(${t.id})" title="LLM scans for names in this theme">🔎 Find names</button>
+        <button onclick="judgeTheme(${t.id})" title="judge every stock in this set (spends quota)">⚖ Judge set</button>
+        <a href="#" class="sub" onclick="delTheme(${t.id},'${esc(t.name)}');return false">delete</a>
+      </div>
+      <p class="sub" style="margin:2px 0 8px">${esc(t.description || "")}</p>
+      <table style="width:100%"><thead><tr>
+        <th>Ticker</th><th>Judge</th><th>Verdict</th><th>Priced in</th><th>P(beat)</th>
+        <th title="vs SPY since judged">Since judged</th><th>Age</th><th></th>
+      </tr></thead><tbody>
+        ${members.length ? members.map(m => memberRow(t, m)).join("")
+          : '<tr><td colspan="8" class="empty">no names yet — add one or hit Find names</td></tr>'}
+      </tbody></table>
+      <div class="barrow" style="margin-top:6px">
+        <input id="am-${t.id}" placeholder="add ticker" size="8">
+        <button class="ghost" onclick="addMember(${t.id})">+ Add</button>
+      </div>
+    </div>`;
+  }).join("") || '<p class="empty">no themes yet</p>';
+
+  const sug = THEMES.suggested || [];
+  document.getElementById("themes-suggested").innerHTML = sug.length
+    ? `<h3 class="sub">Suggested themes (from recent scans — click to adopt)</h3>`
+      + sug.map(s => `<div class="barrow" style="margin:4px 0">
+          <button class="ghost" onclick="adoptTheme('${esc(s.name).replace(/'/g,"\\'")}')">+ ${esc(s.name.slice(0,60))}</button>
+          <span class="sub">${s.n} names: ${s.tickers.slice(0,8).map(esc).join(", ")}</span>
+        </div>`).join("")
+    : "";
+}
+async function createTheme() {
+  const name = document.getElementById("nt-name").value.trim();
+  if (!name) { alert("name the theme first"); return; }
+  await pywebview.api.create_theme(name, document.getElementById("nt-desc").value.trim(), "");
+  document.getElementById("nt-name").value = ""; document.getElementById("nt-desc").value = "";
+  loadThemes();
+}
+async function adoptTheme(name) { await pywebview.api.create_theme(name, "", ""); loadThemes(); }
+async function delTheme(id, name) {
+  if (!confirm("Delete theme '" + name + "'? (members are unlinked, not deleted)")) return;
+  await pywebview.api.delete_theme(id); loadThemes();
+}
+async function addMember(id) {
+  const el = document.getElementById("am-" + id); const tk = el.value.trim();
+  if (!tk) return;
+  await pywebview.api.add_theme_member(id, tk); el.value = ""; loadThemes();
+}
+async function rmMember(id, tk) { await pywebview.api.remove_theme_member(id, tk); loadThemes(); }
+async function findMembers(id) {
+  logwrap.style.display = "block"; appendLog("finding names…");
+  try { const r = await pywebview.api.find_theme_members(id);
+    appendLog("added: " + (r.added.join(", ") || "(none new)")); loadThemes(); }
+  catch (e) { appendLog("finder error: " + e); }
+}
+async function judgeTheme(id) {
+  setRunning(true); logEl.textContent = ""; logwrap.style.display = "block";
+  startProgress(JUDGE_STAGES.filter(s => s !== "media")); setStage("select");
+  try { startRejected(await pywebview.api.judge_theme(id)); }
+  catch (e) { appendLog("error: " + e); setRunning(false); stopProgress(); }
+}
 
 // ---- insider channel (app only) ----
 const insbtn = document.getElementById("insbtn");
@@ -930,9 +1053,10 @@ function holdingsDone(ok) {
 
 function boot() {
   if (BAKED) { judgebtn.style.display = "none"; sweepbtn.style.display = "none";
-               render(BAKED); return; }  // static export
-  if (window.pywebview && window.pywebview.api) refresh();
-  else window.addEventListener("pywebviewready", refresh);
+               render(BAKED); renderTab("themes"); return; }  // static export
+  const start = () => { refresh(); loadThemes(); };  // Themes is the landing tab
+  if (window.pywebview && window.pywebview.api) start();
+  else window.addEventListener("pywebviewready", start);
 }
 boot();
 </script>
@@ -1056,6 +1180,7 @@ def build_data(conn) -> dict:
         "pending": pending,
         "channel_perf": channel_perf,
         "llm_stats": llm_stats,
+        "themes": _db.themes_with_members(conn),
         "earnings": _db.earnings_dates(conn),
         "prices_at": next(iter(_db.price_snapshot(conn).values()), {}).get("checked_at"),
         "watchlist": watchlist,

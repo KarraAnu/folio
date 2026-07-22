@@ -173,6 +173,82 @@ class Api:
         finally:
             conn.close()
 
+    # --- theme catalog (v7) ---
+    def get_themes(self):
+        conn = db.connect()
+        try:
+            from . import themes as themes_mod
+            if not conn.execute("SELECT 1 FROM theme_catalog LIMIT 1").fetchone():
+                themes_mod.seed_default_themes(conn, progress=self._push)
+            return {"themes": db.themes_with_members(conn),
+                    "suggested": themes_mod.suggested_themes(conn),
+                    "prices_at": next(iter(db.price_snapshot(conn).values()),
+                                      {}).get("checked_at")}
+        finally:
+            conn.close()
+
+    def create_theme(self, name, description="", keywords=""):
+        conn = db.connect()
+        try:
+            return {"id": db.create_theme(conn, name, description, keywords, "user")}
+        finally:
+            conn.close()
+
+    def delete_theme(self, theme_id):
+        conn = db.connect()
+        try:
+            db.delete_theme(conn, int(theme_id)); return {"ok": True}
+        finally:
+            conn.close()
+
+    def add_theme_member(self, theme_id, ticker):
+        conn = db.connect()
+        try:
+            db.add_theme_member(conn, int(theme_id), ticker, "user"); return {"ok": True}
+        finally:
+            conn.close()
+
+    def remove_theme_member(self, theme_id, ticker):
+        conn = db.connect()
+        try:
+            db.remove_theme_member(conn, int(theme_id), ticker); return {"ok": True}
+        finally:
+            conn.close()
+
+    def find_theme_members(self, theme_id):
+        """LLM member-finder — quick (one call), runs inline."""
+        conn = db.connect()
+        try:
+            from . import themes as themes_mod
+            added = themes_mod.find_theme_members(conn, int(theme_id),
+                                                  load_config(), progress=self._push)
+            return {"added": added}
+        finally:
+            conn.close()
+
+    def judge_theme(self, theme_id):
+        """Judge all members of a theme — long-running, uses the worker."""
+        self._theme_id = int(theme_id)
+        return self._start(self._theme_judge_worker)
+
+    def _theme_judge_worker(self):
+        from . import themes as themes_mod
+        ok = True
+        conn = db.connect()
+        try:
+            ok = themes_mod.judge_theme(conn, self._theme_id, load_config(),
+                                        progress=self._push,
+                                        cancel=self._cancel) is not None
+        except Exception as e:  # noqa: BLE001
+            self._push(f"theme judgment error: {e}")
+            ok = False
+        finally:
+            conn.close()
+            self._running = False
+            self._cancel = None
+            if self._window:
+                self._window.evaluate_js(f"judgeDone({json.dumps(ok)})")
+
     def refresh_prices(self):
         """Free spot-price refresh for judged names (no quota, runs inline)."""
         conn = db.connect()
