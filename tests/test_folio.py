@@ -117,15 +117,30 @@ def test_sector_zscore_removes_the_sector_bet():
 # ---------- gate ----------
 def test_deterministic_gate_blocks_the_documented_risks():
     p = FakePanel()
-    p._px = {"WILD:vol": 95.0, "OK:vol": 30.0}
+    p._px = {"OK:vol": 30.0}
     p._earn = {"MISS": {"day": "2024-01-01", "eps_actual": 0.5, "eps_est": 1.0, "age": 5}}
     p._fund = {("LEV", "total_debt"): 900, ("LEV", "equity"): 100,
                ("NEG", "total_debt"): 10, ("NEG", "equity"): -5}
-    assert gate.deterministic_gate(p, "WILD", "2024-01-02")[0] == "avoid"
     assert gate.deterministic_gate(p, "MISS", "2024-01-02")[0] == "avoid"
     assert gate.deterministic_gate(p, "LEV", "2024-01-02")[0] == "avoid"
     assert gate.deterministic_gate(p, "NEG", "2024-01-02")[0] == "avoid"
     assert gate.deterministic_gate(p, "OK", "2024-01-02")[0] == "own"
+
+
+def test_vol_cap_is_off_by_default_but_still_works():
+    """Measured: the vol cap cut the edge from +9.98 to +1.89 vs control and
+    made drawdown WORSE. It stays available but must be opted into."""
+    p = FakePanel()
+    p._px = {"WILD:vol": 95.0}
+    assert gate.MAX_VOL is None
+    assert gate.deterministic_gate(p, "WILD", "2024-01-02")[0] == "own"
+    old = gate.MAX_VOL
+    try:
+        gate.MAX_VOL = 60.0
+        g, _, rule = gate.deterministic_gate(p, "WILD", "2024-01-02")
+        assert g == "avoid" and rule == "vol_cap"
+    finally:
+        gate.MAX_VOL = old
 
 
 def test_gate_prompt_never_asks_for_conviction():

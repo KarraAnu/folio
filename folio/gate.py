@@ -16,8 +16,22 @@ import subprocess
 import time
 from datetime import date
 
-# deterministic rules, applied before any quota is spent
-MAX_VOL = 60.0            # annualized %, cuts drawdown materially
+# deterministic rules, applied before any quota is spent.
+#
+# MAX_VOL is DISABLED by default. It was imported from a momentum-only, $10B+
+# test where it cut drawdown from -34% to -19%. On this composite over the
+# $2B+ universe it is purely destructive — measured, per-rule:
+#
+#   no gates                +9.98 vs control  IR 0.82  DD -30.5%
+#   vol cap 60% only        +1.89 (p=0.185)   IR 0.44  DD -32.6%   <- kills it
+#   vol cap 100%            +8.27             IR 0.63  DD -32.6%
+#   earnings miss only      +9.61             IR 0.79  DD -30.0%
+#   leverage/neg-equity     +8.91             IR 0.79  DD -30.5%
+#   all except vol cap      +10.09            IR 0.76  DD -30.0%   <- best
+#
+# It removes exactly the high-momentum names the composite is built to find,
+# and buys no drawdown protection here. Set a float to re-enable.
+MAX_VOL = None
 BIG_MISS = -10.0          # eps surprise % that disqualifies
 MAX_LEVERAGE = 6.0        # debt / equity
 
@@ -57,9 +71,10 @@ def prompt_version() -> str:
 
 def deterministic_gate(p, t, d):
     """Return (gate, reason, rule) — cheap checks that need no LLM."""
-    v = p.vol(t, d, 180)
-    if v is not None and v > MAX_VOL:
-        return "avoid", f"realized vol {v:.0f}% > {MAX_VOL:.0f}% cap", "vol_cap"
+    if MAX_VOL is not None:
+        v = p.vol(t, d, 180)
+        if v is not None and v > MAX_VOL:
+            return "avoid", f"realized vol {v:.0f}% > {MAX_VOL:.0f}% cap", "vol_cap"
     e = p.last_earnings(t, d, max_age=120)
     if e and e.get("eps_est") not in (None, 0) and e.get("eps_actual") is not None:
         surp = (e["eps_actual"] - e["eps_est"]) / abs(e["eps_est"]) * 100
