@@ -166,7 +166,15 @@ def import_holdings(src):
 
 
 @main.command()
-def serve():
-    """Run the web UI (scoreboard first)."""
+def app():
+    """Open the desktop app (native window — no browser)."""
+    from .app import launch
+    launch()
+
+
+@main.command()
+@click.option("--port", default=8808)
+def serve(port):
+    """Serve the same UI over HTTP (for an always-on box / phone access)."""
     from .web import serve as _serve
-    _serve()
+    _serve(port=port)
