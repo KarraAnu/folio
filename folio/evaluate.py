@@ -19,9 +19,16 @@ from datetime import date, timedelta
 from . import db, factors, gate, portfolio
 
 
-def _compound(rets):
+def _compound(rets, step=1):
+    """Compound only NON-OVERLAPPING periods.
+
+    Bug this fixes: with every=91 and hold=182 each record covers two quarters
+    while the walk advances one, so compounding every record double-counts and
+    roughly squares the growth (it reported +4093% where the truth is far
+    lower). step = hold // every keeps one record per genuine holding window.
+    """
     v = 1.0
-    for r in rets:
+    for r in rets[::max(1, step)]:
         v *= (1 + r / 100)
     return (v - 1) * 100
 
@@ -75,25 +82,32 @@ def backtest(panel, start="2019-07-01", end="2026-04-01", every=91, hold=182,
     return rows
 
 
-def summarize(rows, label="strategy"):
+def summarize(rows, label="strategy", step=2):
+    """step = hold // every; only non-overlapping periods are compounded."""
     if not rows:
         return {"periods": 0, "label": label}
     vs = [r["vs_spy"] for r in rows]
     vc = [r["vs_control"] for r in rows if r["vs_control"] is not None]
     sd = st.pstdev(vs) or 1e-9
     v, peak, mdd = 1.0, 1.0, 0.0
-    for r in rows:
+    for r in rows[::max(1, step)]:
         v *= (1 + r["strategy"] / 100)
         peak = max(peak, v)
         mdd = min(mdd, (v / peak - 1) * 100)
-    return {"label": label, "periods": len(rows),
+    years = max(1e-9, len(rows[::max(1, step)]) * 0.5)   # each kept period ~6 months
+    cum = _compound([r["strategy"] for r in rows], step)
+    cum_spy = _compound([r["spy"] for r in rows], step)
+    def ann(c):
+        return ((1 + c / 100) ** (1 / years) - 1) * 100
+    return {"label": label, "periods": len(rows), "step": step,
             "avg_vs_spy": st.mean(vs), "avg_vs_control": st.mean(vc) if vc else None,
             "win_vs_spy": 100 * sum(1 for x in vs if x > 0) / len(vs),
             "win_vs_control": (100 * sum(1 for x in vc if x > 0) / len(vc)) if vc else None,
             "ir": st.mean(vs) / sd,
-            "cum_strategy": _compound([r["strategy"] for r in rows]),
-            "cum_control": _compound([r["control"] for r in rows if r["control"] is not None]),
-            "cum_spy": _compound([r["spy"] for r in rows]),
+            "cum_strategy": cum,
+            "cum_control": _compound([r["control"] for r in rows if r["control"] is not None], step),
+            "cum_spy": cum_spy,
+            "ann_strategy": ann(cum), "ann_spy": ann(cum_spy), "years": years,
             "max_dd": mdd}
 
 

@@ -99,9 +99,12 @@ def evaluate_cmd(use_gate):
     s = evaluate.summarize(rows)
     if not s["periods"]:
         raise click.ClickException("not enough history — run `folio sync`")
-    click.echo(f"\n{s['periods']} quarters, ~6-month holds")
+    click.echo(f"\n{s['periods']} overlapping quarters ({s['years']:.1f}yr of "
+               f"non-overlapping holds used for compounding)")
     click.echo(f"  cumulative   strategy {s['cum_strategy']:+.0f}%   "
                f"random control {s['cum_control']:+.0f}%   SPY {s['cum_spy']:+.0f}%")
+    click.echo(f"  annualized   strategy {s['ann_strategy']:+.1f}%/yr   "
+               f"SPY {s['ann_spy']:+.1f}%/yr")
     click.echo(f"  vs SPY       {s['avg_vs_spy']:+.2f}%/period  win {s['win_vs_spy']:.0f}%  "
                f"p={evaluate.permutation_p(rows,'vs_spy'):.3f}")
     click.echo(f"  vs CONTROL   {s['avg_vs_control']:+.2f}%/period  win {s['win_vs_control']:.0f}%  "
