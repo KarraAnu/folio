@@ -1,0 +1,159 @@
+"""The gate: deterministic filters, then an LLM veto. No conviction scores.
+
+Why this shape:
+  * Live eval (219 judgments): the LLM's ONLY statistically real skill was
+    rejection — contradicted names underperformed by 4.5pp beta-adjusted
+    (permutation p=0.008), while "supported" names were +0.01%, a coin flip.
+  * Backtest: a deterministic earnings-miss veto raised IR 0.34 -> 0.39, and a
+    volatility cap cut max drawdown from -34% to -19%.
+
+So the model is asked one question — "is there a disqualifying reason NOT to
+own this?" — and never asked how much it likes something.
+"""
+import hashlib
+import json
+import subprocess
+import time
+from datetime import date
+
+# deterministic rules, applied before any quota is spent
+MAX_VOL = 60.0            # annualized %, cuts drawdown materially
+BIG_MISS = -10.0          # eps surprise % that disqualifies
+MAX_LEVERAGE = 6.0        # debt / equity
+
+VETO_PROMPT = """You are a risk gate for a systematic equity portfolio. The names below
+were selected by a quantitative factor model (momentum + value + quality). Your job is
+NOT to rank them or express enthusiasm — the model has already decided they rank well.
+
+Your ONLY job: identify names with a DISQUALIFYING problem the factor model cannot see.
+
+Disqualifying problems include: accounting irregularities or restatements; going-concern
+or financing distress; a pending acquisition that caps upside; fraud allegations or
+material litigation; a business model broken by a recent event; earnings quality that is
+an artifact (one-off gains, tiny-denominator effects); or a value/quality score driven by
+a distortion rather than the underlying business.
+
+NOT disqualifying: the stock is expensive, the stock already ran up, you dislike the
+sector, general market risk, or ordinary competitive pressure. The factor model has
+already priced those.
+
+For each ticker return one of:
+  "own"   - no disqualifying problem found
+  "watch" - a real concern that is not yet disqualifying; state it
+  "avoid" - a disqualifying problem; state it
+
+Be conservative: "avoid" should be uncommon. If you are unsure, use "watch".
+
+Respond with ONLY a JSON object, no markdown fences:
+{"gates": [{"ticker": str, "gate": "own"|"watch"|"avoid", "reason": str (<=25 words)}]}
+
+CANDIDATES:
+"""
+
+
+def prompt_version() -> str:
+    return hashlib.sha256(VETO_PROMPT.encode()).hexdigest()[:8]
+
+
+def deterministic_gate(p, t, d):
+    """Return (gate, reason, rule) — cheap checks that need no LLM."""
+    v = p.vol(t, d, 180)
+    if v is not None and v > MAX_VOL:
+        return "avoid", f"realized vol {v:.0f}% > {MAX_VOL:.0f}% cap", "vol_cap"
+    e = p.last_earnings(t, d, max_age=120)
+    if e and e.get("eps_est") not in (None, 0) and e.get("eps_actual") is not None:
+        surp = (e["eps_actual"] - e["eps_est"]) / abs(e["eps_est"]) * 100
+        if surp < BIG_MISS:
+            return "avoid", f"missed EPS by {surp:.0f}% on {e['day']}", "earnings_miss"
+    td, te = p.latest(t, d, "total_debt"), p.latest(t, d, "equity")
+    if td is not None and te is not None:
+        if te <= 0:
+            return "avoid", "negative shareholders' equity", "negative_equity"
+        if td / te > MAX_LEVERAGE:
+            return "avoid", f"debt/equity {td / te:.1f}x", "leverage"
+    return "own", "", ""
+
+
+def apply_deterministic(p, rows, d):
+    for r in rows:
+        g, why, rule = deterministic_gate(p, r["ticker"], d)
+        r["gate"], r["gate_reason"] = g, why
+        r["gate_source"] = f"deterministic:{rule}" if rule else ""
+    return rows
+
+
+def _claude_bin():
+    import glob
+    import os
+    import shutil
+    if os.environ.get("CLAUDE_BIN"):
+        return os.environ["CLAUDE_BIN"]
+    if found := shutil.which("claude"):
+        return found
+    local = os.path.expanduser("~/.local/bin/claude")
+    if os.path.exists(local):
+        return local
+    b = sorted(glob.glob(os.path.expanduser(
+        "~/Library/Application Support/Claude/claude-code/*/claude.app/Contents/MacOS/claude")))
+    if b:
+        return b[-1]
+    raise RuntimeError("claude CLI not found")
+
+
+def llm_veto(rows, p, d, conn=None, rebalance_id=None, model="opus",
+             timeout=600, progress=print):
+    """Ask the model to veto. Only runs on names that passed deterministic gates."""
+    live = [r for r in rows if r.get("gate") == "own"]
+    if not live:
+        return rows
+    brief = []
+    for r in live:
+        t = r["ticker"]
+        brief.append({"ticker": t, "sector": r.get("sector"),
+                      "factor_z": r.get("z", {}),
+                      "mcap_b": round((p.mcap(t, d) or 0) / 1e9, 1),
+                      "ret_6m_pct": round(p.past_ret(t, d, 180) or 0, 1)})
+    prompt = VETO_PROMPT + json.dumps(brief, indent=1)
+    cmd = [_claude_bin(), "-p", "--output-format", "json"]
+    if model:
+        cmd += ["--model", model]
+    progress(f"  gate: asking claude to veto {len(live)} names…")
+    t0 = time.time()
+    status, err = "ok", ""
+    try:
+        proc = subprocess.run(cmd, input=prompt, capture_output=True, text=True, timeout=timeout)
+        if proc.returncode != 0:
+            raise RuntimeError((proc.stderr or proc.stdout or "")[:300])
+        env = json.loads(proc.stdout)
+        if env.get("is_error"):
+            raise RuntimeError(str(env.get("result"))[:300])
+        text = (env.get("result") or "").strip()
+        if text.startswith("```"):
+            text = text.split("```")[1].removeprefix("json").strip()
+        payload = json.loads(text[text.find("{"):text.rfind("}") + 1])
+        by = {str(g.get("ticker", "")).upper(): g for g in payload.get("gates", [])}
+        pv = prompt_version()
+        n_av = n_wt = 0
+        for r in live:
+            g = by.get(r["ticker"])
+            if not g or g.get("gate") not in ("own", "watch", "avoid"):
+                continue
+            r["gate"] = g["gate"]
+            r["gate_reason"] = (g.get("reason") or "")[:200]
+            r["gate_source"] = "llm"
+            r["gate_model"], r["gate_prompt_ver"] = model, pv
+            n_av += g["gate"] == "avoid"
+            n_wt += g["gate"] == "watch"
+        progress(f"  gate: {n_av} avoid, {n_wt} watch, {len(live) - n_av - n_wt} own")
+    except Exception as e:  # noqa: BLE001
+        status, err = "error", str(e)[:300]
+        progress(f"  gate: LLM veto failed ({err}) — keeping deterministic gates only")
+    finally:
+        if conn is not None:
+            conn.execute(
+                """INSERT INTO llm_calls (rebalance_id,stage,model,prompt_sha,duration_s,
+                   status,error,called_at) VALUES (?,?,?,?,?,?,?,datetime('now'))""",
+                (rebalance_id, "veto", model, prompt_version(),
+                 round(time.time() - t0, 1), status, err))
+            conn.commit()
+    return rows
