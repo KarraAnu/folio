@@ -130,6 +130,27 @@ def summarize(rows, label="strategy", step=2, bps=25.0):
             "max_dd": mdd}
 
 
+def curves(rows, step=2, bps=25.0):
+    """Cumulative index (100 = start) for each series, non-overlapping periods
+    only, plus the strategy's underwater/drawdown path. Feeds the UI charts."""
+    kept = rows[::max(1, step)]
+    if not kept:
+        return []
+    v = {"strategy": 100.0, "control": 100.0, "spy": 100.0}
+    peak = 100.0
+    out = [{"date": kept[0]["date"], **v, "dd": 0.0}]
+    for r in kept:
+        cost = r.get("turnover", 0) * 2 * bps / 100
+        v["strategy"] *= (1 + (r["strategy"] - cost) / 100)
+        if r.get("control") is not None:
+            v["control"] *= (1 + r["control"] / 100)
+        v["spy"] *= (1 + r["spy"] / 100)
+        peak = max(peak, v["strategy"])
+        out.append({"date": r["date"], **{k: round(x, 2) for k, x in v.items()},
+                    "dd": round((v["strategy"] / peak - 1) * 100, 2)})
+    return out
+
+
 def permutation_p(rows, key="vs_control", n=20000, seed=11):
     """Is the edge distinguishable from noise? Sign-flip permutation test."""
     xs = [r[key] for r in rows if r.get(key) is not None]

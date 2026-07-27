@@ -70,6 +70,71 @@ let S={}, TAB='score';
 const f=(v,d=1)=>v==null?'—':(v>0?'+':'')+Number(v).toFixed(d)+'%';
 const cls=v=>v==null?'':v>=0?'g':'r';
 const esc=s=>{const d=document.createElement('span');d.textContent=s??'';return d.innerHTML};
+
+/* ---- tiny dependency-free SVG charts (work offline in the desktop app) ---- */
+const C={strategy:'#2f81f7',control:'#8b949e',spy:'#d29922',pos:'#3fb950',neg:'#f85149'};
+function lineChart(series, opts){
+  // series: [{name, color, points:[{x:i, y:val}]}]
+  const W=opts.w||860, H=opts.h||230, L=46, R=12, T=12, B=26;
+  const all=series.flatMap(s=>s.points.map(p=>p.y));
+  if(!all.length) return '';
+  let lo=Math.min(...all), hi=Math.max(...all);
+  if(opts.zero) lo=Math.min(lo,0);
+  const pad=(hi-lo)*0.08||1; lo-=pad; hi+=pad;
+  const n=Math.max(1,series[0].points.length-1);
+  const X=i=>L+(W-L-R)*(i/n), Y=v=>T+(H-T-B)*(1-(v-lo)/(hi-lo));
+  // NOTE: every attribute value MUST be quoted. `stroke-width=1/>` makes the
+  // HTML parser read the value as "1/", the tag never self-closes, and the rest
+  // of the chart ends up nested inside it (silently blank).
+  const ticks=4, grid=[...Array(ticks+1)].map((_,k)=>{
+    const v=lo+(hi-lo)*k/ticks, y=Y(v).toFixed(1);
+    return `<line x1="${L}" x2="${W-R}" y1="${y}" y2="${y}" stroke="var(--line)" stroke-width="1"/>`+
+           `<text x="${L-6}" y="${(Y(v)+4).toFixed(1)}" text-anchor="end" font-size="10"`+
+           ` fill="var(--dim)">${opts.fmt?opts.fmt(v):Math.round(v)}</text>`}).join('');
+  const paths=series.map(s=>{
+    const d=s.points.map((p,i)=>`${i?'L':'M'}${X(i).toFixed(1)},${Y(p.y).toFixed(1)}`).join('');
+    const area=(opts.area&&s.fill)?
+      `<path d="${d}L${X(n).toFixed(1)},${Y(0).toFixed(1)}L${X(0).toFixed(1)},${Y(0).toFixed(1)}Z"`+
+      ` fill="${s.color}" opacity="0.16"/>`:'';
+    return area+`<path d="${d}" fill="none" stroke="${s.color}" stroke-width="${s.w||1.8}"`+
+                ` stroke-linejoin="round"/>`}).join('');
+  const lbl=(opts.labels||[]);
+  const xlab=lbl.length?
+    `<text x="${L}" y="${H-6}" font-size="10" fill="var(--dim)">${lbl[0]}</text>`+
+    `<text x="${W-R}" y="${H-6}" text-anchor="end" font-size="10" fill="var(--dim)">${lbl[lbl.length-1]}</text>`:'';
+  const legend=series.filter(s=>s.name).map((s,i)=>
+    `<g transform="translate(${L+i*118},${T-2})">`+
+    `<rect width="9" height="3" y="4" fill="${s.color}"/>`+
+    `<text x="13" y="8" font-size="10.5" fill="var(--dim)">${s.name}</text></g>`).join('');
+  return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block;aspect-ratio:${W}/${H}" role="img">`+
+         `${grid}${paths}${xlab}${legend}</svg>`;
+}
+function barChart(items, opts){
+  // items: [{label, value}] horizontal bars
+  const W=opts.w||860, rowH=opts.rowH||22, L=opts.labelW||74, R=54;
+  const H=items.length*rowH+8;
+  const mx=Math.max(...items.map(i=>Math.abs(i.value)),1e-9);
+  return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block;aspect-ratio:${W}/${H}">`+
+   items.map((it,i)=>{
+     const y=i*rowH+4, w=(W-L-R)*(Math.abs(it.value)/mx);
+     const col=it.color||(it.value>=0?C.pos:C.neg);
+     return `<text x="0" y="${y+13}" font-size="11.5" fill="var(--text)">${esc(it.label)}</text>`+
+       `<rect x="${L}" y="${y+3}" width="${w.toFixed(1)}" height="${rowH-9}" rx="2"`+
+       ` fill="${col}" opacity="0.85"/>`+
+       `<text x="${(L+w+6).toFixed(1)}" y="${y+13}" font-size="11" fill="var(--dim)">`+
+       `${opts.fmt?opts.fmt(it.value):it.value}</text>`;
+   }).join('')+`</svg>`;
+}
+function sparkBars(vals, opts){
+  const W=opts.w||860, H=opts.h||70, n=vals.length||1, bw=(W/n)*0.72;
+  const mx=Math.max(...vals.map(Math.abs),1e-9), mid=H/2;
+  return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block;aspect-ratio:${W}/${H}">`+
+   `<line x1="0" x2="${W}" y1="${mid}" y2="${mid}" stroke="var(--line)"/>`+
+   vals.map((v,i)=>{
+     const h=(mid-6)*(Math.abs(v)/mx), x=(W/n)*i+(W/n-bw)/2;
+     return `<rect x="${x.toFixed(1)}" y="${(v>=0?mid-h:mid).toFixed(1)}" width="${bw.toFixed(1)}"`+
+       ` height="${h.toFixed(1)}" fill="${v>=0?C.pos:C.neg}" opacity="0.8"/>`}).join('')+`</svg>`;
+}
 function logln(t){const l=document.getElementById('log');
   document.getElementById('logwrap').style.display='';l.textContent+=t+"\n";l.scrollTop=l.scrollHeight}
 
@@ -115,6 +180,29 @@ function viewScore(){
     with the index. The <b>vs-control</b> column is the only bias-controlled number.
     One 7-year window, one bear market, ~40 variants tested. Expect materially less live.
     </div></div>`;
+  const cv=S.curve||[];
+  if(cv.length>2){
+    const mk=(k,name,color,w)=>({name,color,w,points:cv.map((r,i)=>({x:i,y:r[k]}))});
+    h+=`<h2>Growth of 100 <span class=sub>non-overlapping 6-month holds, net of costs</span></h2>
+     <div class=card>${lineChart(
+        [mk('strategy','strategy',C.strategy,2.2),mk('control','random control',C.control,1.4),
+         mk('spy','SPY',C.spy,1.4)],
+        {h:250,fmt:v=>Math.round(v),labels:[cv[0].date,cv[cv.length-1].date]})}</div>
+     <h2>Drawdown <span class=sub>peak-to-trough, strategy</span></h2>
+     <div class=card>${lineChart(
+        [{name:'',color:C.neg,fill:true,w:1.6,points:cv.map((r,i)=>({x:i,y:r.dd}))}],
+        {h:150,zero:true,area:true,fmt:v=>Math.round(v)+'%',
+         labels:[cv[0].date,cv[cv.length-1].date]})}
+      <div class=sub>Worst ${f(e.max_dd,1)}. A drawdown of this size is the real cost of the
+      strategy and it is not hypothetical.</div></div>`;
+  }
+  const pr=S.periods||[];
+  if(pr.length>2){
+    h+=`<h2>Per-period edge vs random control</h2><div class=card>
+      ${sparkBars(pr.map(r=>r.vs_control==null?0:r.vs_control),{h:80})}
+      <div class=sub>${pr.length} overlapping quarters · green = beat a random book of the
+      same size that quarter. Win rate ${Math.round(e.win_vs_control)}%.</div></div>`;
+  }
   if(S.paper) h+=`<h2>Live paper book</h2><div class=card>since ${S.paper.since} ·
     ${S.paper.n} positions — strategy <b class="${cls(S.paper.strategy)}">${f(S.paper.strategy,2)}</b>
     vs SPY <b class="${cls(S.paper.spy)}">${f(S.paper.spy,2)}</b> →
@@ -125,7 +213,28 @@ function viewScore(){
 function viewBook(){
   const t=S.targets||[];
   if(!t.length) return '<div class="card empty">no target book — hit Rebalance</div>';
-  return `<h2>Target book <span class=sub>as of ${S.book_asof}</span></h2><div class=card>
+  // sector mix of the proposed book
+  const bySec={}; t.forEach(x=>{const s=x.sector||'?'; bySec[s]=(bySec[s]||0)+1});
+  const secBars=Object.entries(bySec).sort((a,b)=>b[1]-a[1])
+    .map(([k,v])=>({label:k.slice(0,20),value:v,color:C.strategy}));
+  // what is driving each pick: average factor z across the book
+  const avg=k=>{const xs=t.map(x=>x.z[k]).filter(v=>v!=null);
+                return xs.length? xs.reduce((a,b)=>a+b,0)/xs.length : 0};
+  const drivers=[{label:'momentum',value:avg('momentum')},{label:'value',value:avg('value')},
+                 {label:'quality',value:avg('quality')}];
+  let h=`<h2>What the book is made of</h2><div class=row>
+    <div class=card><div class=sub style="margin-bottom:6px">sector mix (names)</div>
+      ${barChart(secBars,{rowH:20,labelW:120,fmt:v=>v})}</div>
+    <div class=card><div class=sub style="margin-bottom:6px">average factor tilt (z)</div>
+      ${barChart(drivers,{rowH:24,labelW:80,fmt:v=>v.toFixed(2)})}
+      <div class=sub>Which factor is actually driving these picks.</div></div></div>`;
+  // per-name composite
+  h+=`<h2>Composite score by name</h2><div class=card>${barChart(
+     t.slice(0,25).map(x=>({label:x.ticker,value:x.composite==null?0:x.composite,
+       color:x.gate==='avoid'?C.neg:x.gate==='watch'?'#d29922':C.strategy})),
+     {rowH:18,labelW:56,fmt:v=>v.toFixed(2)})}
+     <div class=sub>red = gated out · amber = watch</div></div>`;
+  return h+`<h2>Target book <span class=sub>as of ${S.book_asof}</span></h2><div class=card>
    <table><tr><th>#</th><th>ticker</th><th>sleeve</th><th>sector</th><th>score</th>
    <th>mom</th><th>val</th><th>qual</th><th>gate</th></tr>`+
    t.map(x=>`<tr><td class=sub>${x.rank}</td><td><b>${esc(x.ticker)}</b></td>
@@ -148,7 +257,15 @@ function viewHoldings(){
         ${warn?'<span class="pill" style="background:var(--red);color:#fff">concentration risk</span>':''}</div>
       <div class=sub style="margin-top:6px">${c.sectors.slice(0,5).map(s=>`${esc(s[0])} ${(s[1]*100).toFixed(0)}%`).join(' · ')}</div>
       ${warn?`<div class=sub style="margin-top:8px">A single position at ${(top[1]*100).toFixed(0)}% dominates
-        every other decision this tool makes. Worth conscious thought.</div>`:''}</div>`;
+        every other decision this tool makes. Worth conscious thought.</div>`:''}</div>
+      <div class=row>
+       <div class=card><div class=sub style="margin-bottom:6px">position weights</div>
+        ${barChart(c.names.slice(0,14).map(([t2,w])=>({label:t2,value:w*100,
+           color:w>0.25?C.neg:C.strategy})),{rowH:19,labelW:60,fmt:v=>v.toFixed(1)+'%'})}</div>
+       <div class=card><div class=sub style="margin-bottom:6px">sector exposure</div>
+        ${barChart(c.sectors.slice(0,8).map(([s2,w])=>({label:s2.slice(0,18),value:w*100,
+           color:w>0.5?C.neg:C.strategy})),{rowH:19,labelW:110,fmt:v=>v.toFixed(0)+'%'})}</div>
+      </div>`;
   } else h+='<div class="card empty">no holdings — run <code>folio import-holdings</code></div>';
   if(d.length) h+=`<h2>Changes vs target</h2><div class=card><table>
     <tr><th>action</th><th>ticker</th><th>target</th><th>current</th></tr>`+

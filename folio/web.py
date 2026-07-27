@@ -42,6 +42,9 @@ def build_state(conn) -> dict:
             s["p_control"] = evaluate.permutation_p(rows, "vs_control")
             s["p_spy"] = evaluate.permutation_p(rows, "vs_spy")
             out["eval"] = s
+            out["curve"] = evaluate.curves(rows)
+            out["periods"] = [{"date": r["date"], "vs_control": r["vs_control"],
+                               "vs_spy": r["vs_spy"]} for r in rows]
     except Exception:
         pass
     return out
