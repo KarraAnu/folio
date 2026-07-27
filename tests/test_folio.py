@@ -227,6 +227,39 @@ def test_permutation_p_detects_noise_vs_signal():
     assert evaluate.permutation_p(signal) < 0.05
 
 
+def test_page_waits_for_the_bridge_before_loading():
+    """Regression: the page called load() at parse time, but pywebview injects
+    window.pywebview.api asynchronously. HAS_PW() was false, it fell through to
+    fetch(), and the desktop app (which has no server) rendered every tab blank
+    with no error."""
+    import re
+    from folio.ui import PAGE
+    assert "whenBridgeReady(load)" in PAGE
+    assert "pywebviewready" in PAGE
+    # bootstrap must go through the guard: no bare `load();` statement at the
+    # start of a line (an `await load();` inside a handler is fine)
+    assert not re.search(r"(?m)^\s*load\(\);", PAGE)
+    # and a failed load must surface, never render nothing
+    assert "Could not load data" in PAGE
+
+
+def _js_without_comments(page: str) -> str:
+    import re
+    return re.sub(r"(?m)//.*$", "", page)
+
+
+def test_page_svg_attributes_are_quoted():
+    """Regression: `stroke-width=1/>` made the parser read the value as '1/',
+    so the tag never self-closed and the chart nested inside it (blank)."""
+    import re
+    from folio.ui import PAGE
+    code = _js_without_comments(PAGE)   # the bug is documented in a comment
+    # no unquoted attribute immediately followed by the self-closing slash
+    assert not re.search(r"=\$\{[^}]+\}/>", code)
+    assert not re.search(r"=[0-9.]+/>", code)
+    assert "aspect-ratio" in PAGE      # else SVG height computes to 0
+
+
 def test_targets_roundtrip_with_provenance(conn):
     rid = fdb.start_rebalance(conn, "2024-01-02")
     fdb.put_targets(conn, rid, [{"ticker": "AAA", "rank": 1, "composite": 1.23,

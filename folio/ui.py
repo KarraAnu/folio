@@ -64,7 +64,22 @@ async function call(name, args){
   if (HAS_PW()) return await window.pywebview.api[name](...(args||[]));
   const r = await fetch('/api/'+name, {method:'POST', headers:{'Content-Type':'application/json'},
                                        body: JSON.stringify(args||[])});
+  if(!r.ok) throw new Error('HTTP '+r.status);
   return await r.json();
+}
+/* pywebview injects window.pywebview.api asynchronously and fires
+   `pywebviewready`. Calling load() at parse time raced that: HAS_PW() was
+   false, we fell through to fetch(), and in the desktop app there is no server
+   — so every tab rendered blank with no error. Wait for whichever bridge
+   appears. */
+function whenBridgeReady(cb){
+  let done=false;
+  const go=()=>{ if(!done){ done=true; cb(); } };
+  if(HAS_PW()) return go();
+  window.addEventListener('pywebviewready', go, {once:true});
+  // browser has no such event; also covers the event having already fired
+  let tries=0;
+  const t=setInterval(()=>{ if(HAS_PW()||++tries>20){ clearInterval(t); go(); } },100);
 }
 let S={}, TAB='score';
 const f=(v,d=1)=>v==null?'—':(v>0?'+':'')+Number(v).toFixed(d)+'%';
@@ -140,7 +155,20 @@ function logln(t){const l=document.getElementById('log');
 
 async function load(){
   document.getElementById('hdr').textContent='loading…';
-  S = await call('get_state');
+  document.getElementById('pane').innerHTML =
+    '<div class="card empty">loading — running the walk-forward evaluation…</div>';
+  try{
+    S = await call('get_state');
+  }catch(err){
+    document.getElementById('hdr').textContent='';
+    document.getElementById('pane').innerHTML =
+      `<div class=card style="border-color:var(--red)"><b class=r>Could not load data.</b>
+       <div class=sub style="margin-top:6px">${esc(String(err))}</div>
+       <div class=sub style="margin-top:6px">If the database is empty, run
+       <code>folio sync</code> first, then <code>folio rebalance --no-llm</code>.</div></div>`;
+    logln('load failed: '+err);
+    return;
+  }
   document.getElementById('hdr').textContent =
     (S.book_asof? `book ${S.book_asof} · ${S.n_targets} names` : 'no rebalance yet');
   render();
@@ -284,5 +312,6 @@ async function doRebalance(noLLM){
   finally{ b.disabled=false; b.textContent='Rebalance'; }
 }
 function progress(line){ logln(line); }
-load();
+window.addEventListener('error', e=>logln('js error: '+(e.message||e)));
+whenBridgeReady(load);
 </script></body></html>"""
