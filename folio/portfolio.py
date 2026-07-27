@@ -15,7 +15,16 @@ from datetime import date
 from . import factors
 
 CORE_N = 20
-INSIDER_N = 5
+
+# INSIDER_N = 0: the sleeve was measured inside this pipeline and DROPPED.
+# 26 quarters, 6-month holds, vs a random control of the same size:
+#     core only (20)              +7.76%/period   cum +3205%
+#     core 20 + insider 5         +6.56%/period   cum +3024%
+# Head-to-head the insider leg returned +7.57%/6mo against the core's +17.74%
+# — a 10.2pp drag. Net insider buying does carry standalone signal (see
+# BACKTEST.md), but it is far weaker than the composite, so allocating 20% of
+# the book to it simply dilutes. Set >0 to re-enable and re-measure.
+INSIDER_N = 0
 MAX_PER_SECTOR = 4
 MIN_MCAP = 2e9
 
@@ -42,20 +51,25 @@ def build_target(p, d, core_n=CORE_N, insider_n=INSIDER_N,
         if len(rows) >= core_n:
             break
 
-    # insider sleeve — ranked independently, never blended into the composite
+    # insider sleeve — ranked independently, never blended into the composite.
+    # NOTE: the limit is checked BEFORE appending. The previous order appended
+    # first and broke on `count >= insider_n`, so insider_n=0 still injected one
+    # name into every book — a "disabled" sleeve that wasn't.
     held = {r["ticker"] for r in rows}
-    ins = factors.raw_factor(p, factors.insider_net, pool, d)
+    ins = factors.raw_factor(p, factors.insider_net, pool, d) if insider_n > 0 else {}
     if ins:
         iz = factors.sector_zscore(ins, p.sector)
+        n_ins = 0
         for t in sorted(iz, key=lambda x: -iz[x]):
+            if n_ins >= insider_n:
+                break
             if t in held or iz[t] <= 0:
                 continue
             rows.append({"ticker": t, "sleeve": "insider",
                          "composite": round(iz[t], 4), "z": {"insider": round(iz[t], 3)},
                          "sector": p.sector.get(t, "?"), "price_at": p.price(t, d, "last")})
             held.add(t)
-            if sum(1 for r in rows if r["sleeve"] == "insider") >= insider_n:
-                break
+            n_ins += 1
 
     for i, r in enumerate(rows, 1):
         r["rank"] = i

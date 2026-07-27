@@ -183,6 +183,22 @@ def test_sector_cap_and_sleeve_separation():
         assert tech <= 3
 
 
+def test_insider_sleeve_honours_its_limit(monkeypatch):
+    """Regression: the loop appended THEN checked `count >= insider_n`, so
+    insider_n=0 still injected one name into every book."""
+    p = FakePanel()
+    for i in range(30):
+        t = f"T{i}"
+        p._mc[t] = 5e9
+        p.sector[t] = "Tech"
+        p._px[t] = 50.0
+        p._ins[t] = [{"side": "buy", "shares": 100 * (i + 1), "price": 10}]
+    monkeypatch.setattr(portfolio.factors, "composite", lambda *a, **k: {})
+    for limit in (0, 2):
+        rows = portfolio.build_target(p, "2024-01-02", core_n=5, insider_n=limit)
+        assert sum(1 for r in rows if r["sleeve"] == "insider") <= limit
+
+
 def test_deltas_produce_buy_hold_exit():
     tgt = [{"ticker": "AAA", "weight": .05, "rank": 1, "sleeve": "core", "gate": "own"},
            {"ticker": "BBB", "weight": .05, "rank": 2, "sleeve": "core", "gate": "own"},
