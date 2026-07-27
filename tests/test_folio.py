@@ -115,16 +115,27 @@ def test_sector_zscore_removes_the_sector_bet():
 
 
 # ---------- gate ----------
-def test_deterministic_gate_blocks_the_documented_risks():
+def test_cash_burn_is_the_only_default_gate():
+    """Measured: every screen cost return and none cut drawdown. Cash burn is
+    kept ONLY because the backtest structurally cannot price bankruptcy risk
+    (dead companies are absent from a survivor universe)."""
     p = FakePanel()
-    p._px = {"OK:vol": 30.0}
-    p._earn = {"MISS": {"day": "2024-01-01", "eps_actual": 0.5, "eps_est": 1.0, "age": 5}}
-    p._fund = {("LEV", "total_debt"): 900, ("LEV", "equity"): 100,
-               ("NEG", "total_debt"): 10, ("NEG", "equity"): -5}
-    assert gate.deterministic_gate(p, "MISS", "2024-01-02")[0] == "avoid"
-    assert gate.deterministic_gate(p, "LEV", "2024-01-02")[0] == "avoid"
-    assert gate.deterministic_gate(p, "NEG", "2024-01-02")[0] == "avoid"
+    p._fund = {("BURN", "operating_cf"): -500, ("BURN", "total_assets"): 1000,
+               ("OK", "operating_cf"): 900, ("OK", "total_assets"): 1000}
+    g, why, rule = gate.deterministic_gate(p, "BURN", "2024-01-02")
+    assert g == "avoid" and rule == "cash_burn"
     assert gate.deterministic_gate(p, "OK", "2024-01-02")[0] == "own"
+    # the expensive screens are off by default
+    assert gate.BIG_MISS is None and gate.MAX_DEBT_TO_OCF is None
+
+
+def test_negative_book_equity_is_not_treated_as_distress():
+    """The v8.0 bug: this vetoed MCD, PM, SBUX, YUM, DELL — buybacks, not distress."""
+    p = FakePanel()
+    p._fund = {("MCDLIKE", "equity"): -1_300_000_000,
+               ("MCDLIKE", "operating_cf"): 10_500_000_000,
+               ("MCDLIKE", "total_debt"): 38_000_000_000}
+    assert gate.deterministic_gate(p, "MCDLIKE", "2024-01-02")[0] == "own"
 
 
 def test_vol_cap_is_off_by_default_but_still_works():

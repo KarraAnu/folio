@@ -103,8 +103,10 @@ def evaluate_cmd(use_gate):
                f"non-overlapping holds used for compounding)")
     click.echo(f"  cumulative   strategy {s['cum_strategy']:+.0f}%   "
                f"random control {s['cum_control']:+.0f}%   SPY {s['cum_spy']:+.0f}%")
-    click.echo(f"  annualized   strategy {s['ann_strategy']:+.1f}%/yr   "
-               f"SPY {s['ann_spy']:+.1f}%/yr")
+    click.echo(f"  annualized   strategy {s['ann_strategy']:+.1f}%/yr gross   "
+               f"{s['ann_net']:+.1f}%/yr NET of costs   SPY {s['ann_spy']:+.1f}%/yr")
+    click.echo(f"  turnover     {s['turnover']*100:.0f}% of the book per rebalance "
+               f"→ {s['cost_per_period']:.2f}%/period at {s['bps']:.0f}bps/side")
     click.echo(f"  vs SPY       {s['avg_vs_spy']:+.2f}%/period  win {s['win_vs_spy']:.0f}%  "
                f"p={evaluate.permutation_p(rows,'vs_spy'):.3f}")
     click.echo(f"  vs CONTROL   {s['avg_vs_control']:+.2f}%/period  win {s['win_vs_control']:.0f}%  "
@@ -136,6 +138,31 @@ def hold(ticker, qty, cost):
     conn = fdb.connect()
     fdb.set_holding(conn, ticker, qty, cost)
     click.echo(f"{ticker.upper()}: qty {qty} cost {cost}")
+
+
+@main.command("import-holdings")
+@click.option("--from", "src", default="scanner.db", help="source sqlite file")
+def import_holdings(src):
+    """One-time import of positions from the v7 scanner database."""
+    import sqlite3
+    from pathlib import Path
+    path = Path(src)
+    if not path.exists():
+        raise click.ClickException(f"{path} not found")
+    old = sqlite3.connect(path)
+    old.row_factory = sqlite3.Row
+    try:
+        rows = list(old.execute("SELECT ticker, qty, cost_basis FROM holdings"))
+    except sqlite3.OperationalError as e:
+        raise click.ClickException(f"no holdings table in {path}: {e}") from e
+    finally:
+        old.close()
+    conn = fdb.connect()
+    n = 0
+    for r in rows:
+        fdb.set_holding(conn, r["ticker"], r["qty"], r["cost_basis"])
+        n += 1
+    click.echo(f"imported {n} positions from {path}")
 
 
 @main.command()

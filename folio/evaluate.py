@@ -64,6 +64,9 @@ def backtest(panel, start="2019-07-01", end="2026-04-01", every=91, hold=182,
             if len(tgt) < 5:
                 continue
         picks = [r["ticker"] for r in tgt]
+        prev = rows[-1]["picks"] if rows else []
+        # true one-way turnover: fraction of the book replaced this period
+        turnover = (len(set(picks) - set(prev)) / len(picks)) if picks else 0.0
         pool = panel.universe(d, min_mcap=min_mcap)
         ctrl = rng.sample(pool, min(len(picks), len(pool)))
 
@@ -78,12 +81,18 @@ def backtest(panel, start="2019-07-01", end="2026-04-01", every=91, hold=182,
         rows.append({"date": d, "n": len(picks), "strategy": sr,
                      "control": cr, "spy": br,
                      "vs_spy": sr - br,
-                     "vs_control": (sr - cr) if cr is not None else None})
+                     "vs_control": (sr - cr) if cr is not None else None,
+                     "turnover": turnover, "picks": picks})
     return rows
 
 
-def summarize(rows, label="strategy", step=2):
-    """step = hold // every; only non-overlapping periods are compounded."""
+def summarize(rows, label="strategy", step=2, bps=25.0):
+    """step = hold // every; only non-overlapping periods are compounded.
+
+    bps = one-way trading cost in basis points. Costs are charged on MEASURED
+    turnover (names entering the book), both legs, so the headline number is
+    net of trading rather than a gross fantasy.
+    """
     if not rows:
         return {"periods": 0, "label": label}
     vs = [r["vs_spy"] for r in rows]
@@ -97,9 +106,19 @@ def summarize(rows, label="strategy", step=2):
     years = max(1e-9, len(rows[::max(1, step)]) * 0.5)   # each kept period ~6 months
     cum = _compound([r["strategy"] for r in rows], step)
     cum_spy = _compound([r["spy"] for r in rows], step)
+    # cost per kept period = turnover * 2 legs * bps
+    turns = [r.get("turnover", 0) for r in rows[::max(1, step)]]
+    cost_per = st.mean(turns) * 2 * bps / 100 if turns else 0.0
+    net_rets = [r["strategy"] - (r.get("turnover", 0) * 2 * bps / 100) for r in rows]
+    cum_net = _compound(net_rets, step)
     def ann(c):
         return ((1 + c / 100) ** (1 / years) - 1) * 100
     return {"label": label, "periods": len(rows), "step": step,
+            "turnover": st.mean(turns) if turns else 0.0,
+            "cost_per_period": cost_per, "bps": bps,
+            "cum_net": cum_net, "ann_net": ann(cum_net),
+            "avg_vs_spy_net": st.mean([r["vs_spy"] - (r.get("turnover", 0) * 2 * bps / 100)
+                                       for r in rows]),
             "avg_vs_spy": st.mean(vs), "avg_vs_control": st.mean(vc) if vc else None,
             "win_vs_spy": 100 * sum(1 for x in vs if x > 0) / len(vs),
             "win_vs_control": (100 * sum(1 for x in vc if x > 0) / len(vc)) if vc else None,

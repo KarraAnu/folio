@@ -31,9 +31,36 @@ from datetime import date
 #
 # It removes exactly the high-momentum names the composite is built to find,
 # and buys no drawdown protection here. Set a float to re-enable.
-MAX_VOL = None
-BIG_MISS = -10.0          # eps surprise % that disqualifies
-MAX_LEVERAGE = 6.0        # debt / equity
+MAX_VOL = None            # disabled: destroyed the edge (see below)
+BIG_MISS = None           # disabled: costs ~0.6pp and WORSENS drawdown
+MAX_DEBT_TO_OCF = None    # disabled: costs ~1.7pp for no risk reduction
+
+# Per-rule measurement on the full universe (vs random control, 26 quarters):
+#
+#   no gates at all      +9.98  IR 0.82  DD -23.9%   ann 30.1%
+#   cash burn only       +9.75  IR 0.78  DD -23.9%   ann 29.6%   <- kept
+#   debt service only    +8.33  IR 0.71  DD -23.9%   ann 28.7%
+#   earnings miss only   +9.41  IR 0.74  DD -26.7%   ann 30.3%
+#   all three            +7.14  IR 0.60  DD -26.7%   ann 28.4%
+#
+# Every screen costs return and NONE reduces drawdown. Only `cash_burn` is kept
+# on, and deliberately so despite costing 0.23pp:
+#
+#   The backtest CANNOT price the risk this gate exists for. Companies that
+#   actually went bankrupt are absent from the universe (survivorship), so the
+#   sample structurally excludes the disasters a distress screen prevents. An
+#   in-sample test will therefore always make distress screens look useless.
+#   Refusing to own cash-burning companies is risk hygiene, not alpha.
+#
+# The other rules had no such defence: they screen for things the factors
+# already price (accruals covers earnings quality), so they were switched off.
+
+# NOTE on why book equity is NOT used as a distress test:
+# negative shareholders' equity is usually buybacks/dividends exceeding retained
+# earnings, not insolvency. The v8.0 rule would have vetoed MCD (+$8.7B net
+# income, +$10.5B operating CF), PM (+$10.9B), SBUX, YUM and DELL — and pruned
+# 40% of the first live book. Solvency is a CASH question, so the gate now asks
+# whether the company generates cash and can service its debt.
 
 VETO_PROMPT = """You are a risk gate for a systematic equity portfolio. The names below
 were selected by a quantitative factor model (momentum + value + quality). Your job is
@@ -75,17 +102,19 @@ def deterministic_gate(p, t, d):
         v = p.vol(t, d, 180)
         if v is not None and v > MAX_VOL:
             return "avoid", f"realized vol {v:.0f}% > {MAX_VOL:.0f}% cap", "vol_cap"
-    e = p.last_earnings(t, d, max_age=120)
-    if e and e.get("eps_est") not in (None, 0) and e.get("eps_actual") is not None:
-        surp = (e["eps_actual"] - e["eps_est"]) / abs(e["eps_est"]) * 100
-        if surp < BIG_MISS:
-            return "avoid", f"missed EPS by {surp:.0f}% on {e['day']}", "earnings_miss"
-    td, te = p.latest(t, d, "total_debt"), p.latest(t, d, "equity")
-    if td is not None and te is not None:
-        if te <= 0:
-            return "avoid", "negative shareholders' equity", "negative_equity"
-        if td / te > MAX_LEVERAGE:
-            return "avoid", f"debt/equity {td / te:.1f}x", "leverage"
+    if BIG_MISS is not None:
+        e = p.last_earnings(t, d, max_age=120)
+        if e and e.get("eps_est") not in (None, 0) and e.get("eps_actual") is not None:
+            surp = (e["eps_actual"] - e["eps_est"]) / abs(e["eps_est"]) * 100
+            if surp < BIG_MISS:
+                return "avoid", f"missed EPS by {surp:.0f}% on {e['day']}", "earnings_miss"
+    ocf = p.ttm(t, d, "operating_cf")
+    if ocf is not None and ocf <= 0:
+        return "avoid", "burning cash (negative operating cash flow)", "cash_burn"
+    if MAX_DEBT_TO_OCF is not None:
+        td = p.latest(t, d, "total_debt")
+        if td and ocf and td / ocf > MAX_DEBT_TO_OCF:
+            return "avoid", f"debt is {td / ocf:.0f}x operating cash flow", "debt_service"
     return "own", "", ""
 
 
