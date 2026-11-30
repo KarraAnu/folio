@@ -5,3 +5,7 @@ __pycache__/
 scanner.db
 reports/
 dist/
+folio.db
+*.db
+output/
+av2-lab/
