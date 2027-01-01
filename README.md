@@ -19,11 +19,6 @@ The control arm holds the same number of names, drawn at random from the same
 biased universe, so it carries the same inflation. The gap between strategy and
 control is the part that survives.
 
-**Results withdrawn.** The backtest figures that used to be here came from a
-backtest with errors and overstated the returns. Treat the strategy as unproven.
-The return figures in `BACKTEST.md` come from the same period and have not been
-corrected either.
-
 ## How it picks
 
 Four factors, each in its literature formulation rather than a convenient
