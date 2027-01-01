@@ -19,15 +19,10 @@ The control arm holds the same number of names, drawn at random from the same
 biased universe, so it carries the same inflation. The gap between strategy and
 control is the part that survives.
 
-```
-6.5 years, 26 overlapping quarters, 6-month holds
-  cumulative    strategy +443%    random control +84%    SPY +121%
-  annualized    +29.7%/yr gross   +29.0%/yr net of costs    SPY +13.0%/yr
-  vs CONTROL    +10.78%/period    win 77%    p=0.000    <- the honest test
-  IR 0.77       max drawdown -26.3%
-```
-
-Treat the `+443%` as inflated and the `vs CONTROL` line as the result.
+**Results withdrawn.** The backtest figures that used to be here came from a
+backtest with errors and overstated the returns. Treat the strategy as unproven.
+The return figures in `BACKTEST.md` come from the same period and have not been
+corrected either.
 
 ## How it picks
 
@@ -64,7 +59,7 @@ Several ideas were cut after being implemented properly and tested:
 | monthly rebalance | wrong for every signal tested, 12x the turnover cost — quarterly |
 
 `BACKTEST.md` has the full study. Trading costs are charged on measured
-turnover, so the headline return is net.
+turnover.
 
 ## Usage
 
